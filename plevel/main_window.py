@@ -62,13 +62,11 @@ LANG_BY_EXT = {
     ".xml": "xml", ".php": "php", ".rb": "ruby", ".swift": "swift", ".toml": "toml",
 }
 
-GREEN, AMBER, RED = theme.GREEN, theme.AMBER, theme.DANGER
-
-
 def level_color(pct: float | None, warn: float = 75, hot: float = 90) -> str:
+    # read the theme at call time so the active skin's colours are used
     if pct is None:
-        return GREEN
-    return RED if pct >= hot else AMBER if pct >= warn else GREEN
+        return theme.GREEN
+    return theme.DANGER if pct >= hot else theme.AMBER if pct >= warn else theme.GREEN
 
 
 # ------------------------------------------------------------ workers
@@ -1099,8 +1097,8 @@ class MainWindow(QMainWindow):
                     compact += f" {g['temp']:.0f}°C"
                 compact += f"  ·  VRAM {(g['mem_used'] or 0) / 1024:.1f}/{g['mem_total'] / 1024:.1f} GB"
         else:
-            self._set_bar("gpu", "GPU  not detected (nvidia-smi not found)", 0, GREEN)
-            self._set_bar("vram", "VRAM  n/a", 0, GREEN)
+            self._set_bar("gpu", "GPU  not detected (nvidia-smi not found)", 0, theme.GREEN)
+            self._set_bar("vram", "VRAM  n/a", 0, theme.GREEN)
         self.sys_label.setText(compact)
 
         models = st.get("ollama") or []

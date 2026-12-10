@@ -20,7 +20,8 @@ from pygments.lexers import TextLexer, get_lexer_by_name, guess_lexer
 from pygments.styles import get_style_by_name
 from pygments.util import ClassNotFound
 
-from .theme import MONO_CSS, TEXT
+from . import theme
+from .theme import MONO_CSS
 
 DOC_LANGS = {"markdown", "md"}
 PLAIN_LANGS = {"text", "txt", "plaintext", "plain", "output", "console", "log", ""}
@@ -158,7 +159,7 @@ def highlight_html(code: str, lang: str = "", base_px: int = 13) -> str:
     """Highlighted code as HTML. `pre-wrap` makes long lines wrap instead of scrolling."""
     body = highlight(code, _lexer(lang, code), _FORMATTER) if code else ""
     return (
-        f'<pre style="margin:0; white-space:pre-wrap; color:{TEXT}; '
+        f'<pre style="margin:0; white-space:pre-wrap; color:{theme.TEXT}; '
         f"font-family:{MONO_CSS}; font-size:{base_px}px; line-height:140%;\">"
         f"{body.rstrip()}</pre>"
     )

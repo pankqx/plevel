@@ -14,7 +14,7 @@ from pathlib import Path
 from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QLinearGradient, QPainter,
-    QPainterPath, QPalette, QPen,
+    QPainterPath, QPalette, QPen, QPolygonF,
 )
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout,
@@ -27,7 +27,8 @@ from .render import (
     DOC_LANGS, highlight_html, md_to_html, split_segments, suggest_filename,
 )
 
-CARET = f'<span style="color:{theme.ACCENT2};"> ▍</span>'
+def caret_html() -> str:
+    return f'<span style="color:{theme.ACCENT2 if not theme.NEON else theme.ACCENT};"> ▍</span>'
 COLUMN_MAX = 860
 
 
@@ -169,7 +170,7 @@ class DocCard(_CardBase):
         if text == self.raw and not caret:
             return
         self.raw = text
-        self.body.setHtml(md_to_html(text, CARET if caret else ""))
+        self.body.setHtml(md_to_html(text, caret_html() if caret else ""))
 
 
 # ------------------------------------------------------------- segments
@@ -223,7 +224,7 @@ class SegmentView(QWidget):
         elif seg.kind == "doc":
             w.set_doc(seg.body, caret)
         else:
-            w.setHtml(md_to_html(seg.body, CARET if caret else ""))
+            w.setHtml(md_to_html(seg.body, caret_html() if caret else ""))
 
     def _truncate(self, n: int):
         while len(self.widgets) > n:
@@ -248,17 +249,29 @@ class AvatarLabel(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        g = QLinearGradient(0, 0, self.width(), self.height())
-        g.setColorAt(0, QColor(theme.ACCENT))
-        g.setColorAt(1, QColor(theme.ACCENT2))
-        p.setBrush(QBrush(g))
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(0, 0, self.width(), self.height())
         f = QFont(self.font())
         f.setBold(True)
         f.setPixelSize(int(self.height() * 0.5))
         p.setFont(f)
-        p.setPen(QColor("white"))
+        if theme.NEON:
+            # OVERCLOCK: a neon hexagon with the letter inside
+            w, h = self.width(), self.height()
+            hexagon = QPolygonF([QPointF(w * 0.25, 1), QPointF(w * 0.75, 1), QPointF(w - 1, h / 2),
+                                 QPointF(w * 0.75, h - 1), QPointF(w * 0.25, h - 1), QPointF(1, h / 2)])
+            fill = QColor(theme.ACCENT)
+            fill.setAlphaF(0.16)
+            p.setBrush(fill)
+            p.setPen(QPen(QColor(theme.ACCENT), 1.5))
+            p.drawPolygon(hexagon)
+            p.setPen(QColor(theme.ACCENT))
+        else:
+            g = QLinearGradient(0, 0, self.width(), self.height())
+            g.setColorAt(0, QColor(theme.ACCENT))
+            g.setColorAt(1, QColor(theme.ACCENT2))
+            p.setBrush(QBrush(g))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(0, 0, self.width(), self.height())
+            p.setPen(QColor("white"))
         p.drawText(self.rect(), Qt.AlignCenter, self.letter)
 
 
@@ -290,7 +303,10 @@ class TypingDots(QWidget):
             c.setAlphaF(a)
             p.setBrush(c)
             p.setPen(Qt.NoPen)
-            p.drawEllipse(QPointF(8 + i * 15, 9), 4.2, 4.2)
+            if theme.NEON:
+                p.drawRect(QRectF(4 + i * 15, 6, 8, 6))   # square blips, like a meter
+            else:
+                p.drawEllipse(QPointF(8 + i * 15, 9), 4.2, 4.2)
 
 
 class GradientLabel(QWidget):
@@ -347,12 +363,32 @@ class GradientLabel(QWidget):
 
 # ------------------------------------------------------------- messages
 class UserBubble(QFrame):
-    """Gradient-tinted bubble, drawn by hand so one corner can be sharper."""
+    """Gradient-tinted bubble, drawn by hand so one corner can be sharper
+    (OVERCLOCK: a cut-corner neon panel)."""
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        if theme.NEON:
+            # OVERCLOCK: a cut-corner panel with a hairline neon edge
+            c = 10.0
+            path = QPainterPath()
+            path.moveTo(r.left() + c, r.top())
+            path.lineTo(r.right(), r.top())
+            path.lineTo(r.right(), r.bottom() - c)
+            path.lineTo(r.right() - c, r.bottom())
+            path.lineTo(r.left(), r.bottom())
+            path.lineTo(r.left(), r.top() + c)
+            path.closeSubpath()
+            fill = QColor(theme.ACCENT)
+            fill.setAlphaF(0.10)
+            edge = QColor(theme.ACCENT)
+            edge.setAlphaF(0.7)
+            p.fillPath(path, fill)
+            p.setPen(QPen(edge, 1))
+            p.drawPath(path)
+            return
         rad, small = 18.0, 6.0
         path = QPainterPath()
         path.moveTo(r.left() + rad, r.top())
