@@ -93,6 +93,14 @@ readable document card with Copy/Save instead of raw code.
 - **Context length** is how much of the conversation and attached code the model can see. 8192 is a good default; raise it for big files, but it uses more RAM.
 - Put the project context in the system prompt, for example: *"I'm building a Flask app with SQLite; answer with Python 3.12 code."*
 
+### The deep brain (optional, 35B)
+
+Plevel can also talk to a bigger model served by `llama-server` on `127.0.0.1:8090`: for example **Qwen3.6-35B-A3B**, a mixture-of-experts model that only uses about 3B parameters per word, so it runs on a GTX 1650 + 16 GB laptop with its experts kept in system RAM (about 8 to 15 words a second). On the Roamsa desktop, `roamsa-deep setup` downloads it once and `roamsa-deep start` (or WAKE in Sentinel) loads it. While it is running it appears in the model dropdown as **deep · Qwen3.6-35B-A3B…**; pick it for hard questions, switch back to the small model for quick ones. It is still local: Plevel refuses any deep-brain address that isn't this machine. Point it elsewhere with `PLEVEL_DEEP_HOST=http://127.0.0.1:PORT`, or turn it off with `PLEVEL_DEEP_HOST=off`.
+
+### Looks
+
+Plevel follows the [Roamsa desktop](https://github.com/pankqx/ubuntu-crazy): when its **OVERCLOCK** skin is on, Plevel wears the same neon (Ice, Toxic or Crimson) with sharp corners and hairline neon edges; otherwise it uses its classic violet-and-cyan look. Force one with `PLEVEL_SKIN=classic`, `overclock-ice`, `overclock-toxic` or `overclock-crimson`.
+
 ## Troubleshooting
 
 - **"Can't reach Ollama"**: run `sudo systemctl start ollama`, then click **Refresh**. If Ollama listens elsewhere, start Plevel with `OLLAMA_HOST=http://host:11434 ./run.sh`.
@@ -109,6 +117,7 @@ Chats are stored in `~/.local/share/plevel/chats.db`. Delete that file to wipe a
 QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_smoke.py      # headless UI test with a fake Ollama server
 .venv/bin/python tests/test_context.py                              # project indexing and retrieval
 QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_monitor.py    # system monitor with a fake nvidia-smi
+QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_deep.py       # deep brain (fake llama-server) and skins
 ```
 
 Layout:
@@ -118,10 +127,10 @@ plevel/
   main_window.py   UI: sidebar, chat view, settings, attachments, project, monitor panel
   context.py       project scan, keyword retrieval, token budgeting
   monitor.py       RAM / CPU / GPU / temperature sampling
-  ollama_client.py streaming worker threads
+  ollama_client.py streaming worker threads (Ollama + optional llama-server deep brain)
   render.py        markdown + code highlighting -> HTML
   db.py            SQLite chat storage
-  theme.py         dark stylesheet
+  theme.py         stylesheets: classic and the OVERCLOCK neons
 tests/             fake Ollama server, smoke test, context and monitor tests
 ```
 

@@ -78,3 +78,51 @@ def start(port: int = 0, delay: float = 0.01) -> tuple[HTTPServer, int]:
     server = HTTPServer(("127.0.0.1", port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, server.server_address[1]
+
+
+# ---- a fake llama-server (the optional "deep brain") ------------------------
+DEEP_REPLY = "Deep answer: use a set for O(1) lookups."
+
+
+class DeepHandler(BaseHTTPRequestHandler):
+    last_chat: dict = {}
+
+    def log_message(self, *args):
+        pass
+
+    def _json(self, obj, code=200):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self._json({"status": "ok"})
+        elif self.path == "/v1/models":
+            self._json({"data": [{"id": "/models/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf"}]})
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if self.path != "/v1/chat/completions":
+            self._json({"error": "not found"}, 404)
+            return
+        DeepHandler.last_chat = body
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for i in range(0, len(DEEP_REPLY), 6):
+            chunk = {"choices": [{"delta": {"content": DEEP_REPLY[i:i + 6]}}]}
+            self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+            self.wfile.flush()
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def start_deep(port: int = 0) -> tuple[HTTPServer, int]:
+    server = HTTPServer(("127.0.0.1", port), DeepHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]

@@ -12,6 +12,9 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # keep the test away from the real saved settings (last model, last project, ...)
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
+# never pick up a real deep brain (llama-server) running on this machine
+os.environ["PLEVEL_DEEP_HOST"] = "off"
+os.environ["PLEVEL_SKIN"] = "classic"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
