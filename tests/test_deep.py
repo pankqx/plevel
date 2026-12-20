@@ -1,10 +1,9 @@
-"""Deep brain + skins:  QT_QPA_PLATFORM=offscreen python tests/test_deep.py
+"""Deep brain:  QT_QPA_PLATFORM=offscreen python tests/test_deep.py
 
 A fake llama-server stands in for the 35B deep brain; checks that it shows
-up in the model list, streams replies, and that the OVERCLOCK skins build.
+up in the model list and streams replies.
 """
 
-import json
 import os
 import sys
 import tempfile
@@ -22,12 +21,10 @@ server, port = fake_ollama.start(delay=0.001)
 deep, deep_port = fake_ollama.start_deep()
 os.environ["OLLAMA_HOST"] = f"http://127.0.0.1:{port}"
 os.environ["PLEVEL_DEEP_HOST"] = f"http://127.0.0.1:{deep_port}"
-os.environ.pop("PLEVEL_SKIN", None)
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from plevel import ollama_client as oc  # noqa: E402
-from plevel import theme  # noqa: E402
 
 
 def wait(app, cond, timeout=10.0):
@@ -77,25 +74,6 @@ def main():
     cw2.start()
     assert wait(app, lambda: done2), "ollama reply did not finish"
     assert done2[0] == fake_ollama.REPLY
-
-    # skins: every look builds a stylesheet, and the desktop's choice is followed
-    for name in theme.SKINS:
-        theme.apply_skin(name)
-        css = theme.stylesheet()
-        assert theme.ACCENT in css and "{" in css, name
-    assert theme.detect_skin() == "classic", "no Roamsa settings → classic"
-    cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "roamsa"
-    cfg.mkdir(parents=True)
-    (cfg / "settings.json").write_text(json.dumps({"skin": "overclock", "neon": "toxic"}))
-    assert theme.detect_skin() == "overclock-toxic"
-    (cfg / "settings.json").write_text(json.dumps({"skin": "bauhaus", "neon": "toxic"}))
-    assert theme.detect_skin() == "classic"
-    os.environ["PLEVEL_SKIN"] = "overclock-crimson"
-    assert theme.detect_skin() == "overclock-crimson"
-    theme.apply_skin("overclock-ice")
-    assert theme.NEON and theme.R_MD == 2 and theme.ACCENT == "#00E5FF"
-    theme.apply_skin("classic")
-    assert not theme.NEON and theme.R_MD == 12
 
     print("ALL OK")
 

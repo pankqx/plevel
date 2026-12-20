@@ -1,5 +1,7 @@
+import os
 import sys
 
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from . import APP_NAME
@@ -12,8 +14,9 @@ def main() -> int:
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName("plevel")
     theme.load_fonts()
-    theme.apply_skin(theme.detect_skin())   # follows the Roamsa desktop's skin
-    app.setStyleSheet(theme.stylesheet())
+    app.setStyle("Fusion")      # the one Qt style that looks the same on every desktop
+    mode = os.environ.get("PLEVEL_THEME") or QSettings("plevel", "plevel").value("theme", "system")
+    theme.install(app, mode)
     win = MainWindow()
     win.show()
     return app.exec()

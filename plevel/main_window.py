@@ -1,4 +1,4 @@
-"""Main window: sidebar (history + live monitor), chat column, composer, settings drawer."""
+"""Main window: sidebar (history + live monitor), chat page, performance page, settings panel."""
 
 from __future__ import annotations
 
@@ -6,20 +6,24 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QPoint, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QSlider, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QSlider, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from . import APP_NAME, __version__, theme
-from .chat_view import COLUMN_MAX, AvatarLabel, ChatView
+from . import APP_NAME, __version__, icons, motion, theme
+from .chat_view import COLUMN_MAX, ChatView
 from .context import Project, build_messages
+from .controls import IconButton, Segmented, mix
 from .db import Database
-from .monitor import SystemMonitor
+from .gauges import SpeedTrace, Vial
+from .monitor import History, SystemMonitor
 from .ollama_client import DEFAULT_HOST, ChatWorker, ModelListWorker, TitleWorker
+from .palette import Command, CommandPalette
+from .perf_page import PerformancePage, SidebarMonitor
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are an expert programming assistant helping a developer with their own projects. "
@@ -61,12 +65,6 @@ LANG_BY_EXT = {
     ".md": "markdown", ".sh": "bash", ".sql": "sql", ".yml": "yaml", ".yaml": "yaml",
     ".xml": "xml", ".php": "php", ".rb": "ruby", ".swift": "swift", ".toml": "toml",
 }
-
-def level_color(pct: float | None, warn: float = 75, hot: float = 90) -> str:
-    # read the theme at call time so the active skin's colours are used
-    if pct is None:
-        return theme.GREEN
-    return theme.DANGER if pct >= hot else theme.AMBER if pct >= warn else theme.GREEN
 
 
 # ------------------------------------------------------------ workers
@@ -120,13 +118,15 @@ class InputBox(QPlainTextEdit):
         self._on_send = on_send
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setPlaceholderText("Ask anything about your code…   (Enter to send, Shift+Enter for a new line)")
+        self.setPlaceholderText("Ask about your code")
         self.document().documentLayout().documentSizeChanged.connect(self._fit)
         self._fit()
 
     def _fit(self, *_):
         lines = max(1.0, self.document().size().height())
         h = int(lines * self.fontMetrics().lineSpacing() + self.document().documentMargin() * 2 + 6)
+        # no scrollbar until the box has stopped growing
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if h > 220 else Qt.ScrollBarAlwaysOff)
         self.setFixedHeight(max(34, min(h, 220)))
 
     def keyPressEvent(self, event):
@@ -142,6 +142,25 @@ class InputBox(QPlainTextEdit):
     def focusOutEvent(self, e):
         self.focus_changed.emit(False)
         super().focusOutEvent(e)
+
+
+class Composer(QFrame):
+    """The message box. Its border eases to the accent colour when you start typing."""
+
+    def __init__(self):
+        super().__init__()
+        self.focus = motion.Glide(self, 0.0, motion.FAST)
+
+    def mousePressEvent(self, e):
+        self.findChild(InputBox).setFocus()      # clicking anywhere in the box starts typing
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        k = self.focus.value
+        p.setPen(QPen(mix(theme.BORDER, theme.ACCENT, k), 1 + 0.5 * k))
+        p.setBrush(QColor(theme.BG if theme.NAME == "light" else theme.SURFACE2))
+        p.drawRoundedRect(self.rect().toRectF().adjusted(1, 1, -1, -1), theme.R_XL, theme.R_XL)
 
 
 def _centered(widget: QWidget, max_width: int = COLUMN_MAX) -> QWidget:
@@ -188,8 +207,15 @@ class MainWindow(QMainWindow):
         self.pending_model = ""
         self.last_info: dict | None = None
         self._cancel_prepare = False
-        self._bar_colors: dict[str, str] = {}
         self.last_stats: dict | None = None
+        self.history = History()
+        self.speed: list[tuple[float, float]] = []      # (time, tokens per second) of one reply
+        self._token_times: list[float] = []
+        self._switching_theme = False
+
+        self._speed_timer = QTimer(self)
+        self._speed_timer.setInterval(400)
+        self._speed_timer.timeout.connect(self._measure_speed)
 
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
@@ -206,144 +232,126 @@ class MainWindow(QMainWindow):
             self.set_project(last, persist=False)
         self._update_title()
         self._render()
+        self.input.setFocus()
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
         root = QWidget()
+        root.setObjectName("canvas")
         h = QHBoxLayout(root)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
         h.addWidget(self._build_sidebar())
         h.addWidget(self._build_center(), 1)
-        h.addWidget(self._build_drawer())
         self.setCentralWidget(root)
+        self._build_drawer(root)
+        self.palette_ = CommandPalette(root)
         self.statusBar().hide()
 
     def _build_sidebar(self) -> QWidget:
         side = QFrame()
         side.setObjectName("sidebar")
-        side.setFixedWidth(272)
+        side.setFixedWidth(268)
         lay = QVBoxLayout(side)
-        lay.setContentsMargins(14, 16, 14, 14)
+        lay.setContentsMargins(12, 16, 12, 12)
         lay.setSpacing(10)
 
         brand = QHBoxLayout()
-        brand.setSpacing(10)
-        brand.addWidget(AvatarLabel("P", 30))
+        brand.setContentsMargins(8, 0, 0, 0)
+        brand.setSpacing(11)
+        self.mark = Vial(18)
+        brand.addWidget(self.mark)
         name = QLabel(APP_NAME)
-        name.setObjectName("title")
-        name.setStyleSheet("font-size: 17px;")
+        name.setObjectName("brand")
         brand.addWidget(name)
         brand.addStretch(1)
+        self.menu_btn = IconButton("ellipsis", "Menu", on="SURFACE")
+        self.menu_btn.clicked.connect(self._open_menu)
+        brand.addWidget(self.menu_btn)
         lay.addLayout(brand)
-        lay.addSpacing(6)
+        lay.addSpacing(4)
 
-        new_btn = QPushButton("＋   New chat")
+        new_btn = QPushButton(" New chat")
         new_btn.setObjectName("primary")
+        new_btn.setIcon(icons.icon("plus", theme.ON_ACCENT))
         new_btn.setCursor(Qt.PointingHandCursor)
+        new_btn.setFocusPolicy(Qt.TabFocus)
+        new_btn.setToolTip("Start a new chat (Ctrl+N)")
         new_btn.clicked.connect(self.new_chat)
         lay.addWidget(new_btn)
 
         self.search_box = QLineEdit()
         self.search_box.setPlaceholderText("Search chats")
+        self.search_box.setClearButtonEnabled(True)
         self.search_box.textChanged.connect(self.reload_chat_list)
         lay.addWidget(self.search_box)
 
         self.chat_list = QListWidget()
         self.chat_list.itemClicked.connect(self._on_chat_clicked)
         self.chat_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.chat_list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.chat_list.setTextElideMode(Qt.ElideRight)
         self.chat_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.chat_list.customContextMenuRequested.connect(self._chat_context_menu)
         lay.addWidget(self.chat_list, 1)
 
-        # ---- live system monitor -------------------------------------
-        sec = QLabel("SYSTEM · LIVE")
-        sec.setObjectName("section")
-        lay.addWidget(sec)
-        self.sys_widgets: dict[str, tuple[QLabel, QProgressBar]] = {}
-        for key in ("ram", "cpu", "gpu", "vram"):
-            lbl = QLabel("…")
-            lbl.setObjectName("tiny")
-            lbl.setTextFormat(Qt.RichText)
-            bar = QProgressBar()
-            bar.setRange(0, 100)
-            bar.setTextVisible(False)
-            bar.setFixedHeight(4)
-            box = QVBoxLayout()
-            box.setSpacing(3)
-            box.addWidget(lbl)
-            box.addWidget(bar)
-            lay.addLayout(box)
-            self.sys_widgets[key] = (lbl, bar)
-        self.sys_model_label = QLabel("")
-        self.sys_model_label.setObjectName("tiny")
-        self.sys_model_label.setWordWrap(True)
-        self.sys_model_label.setTextFormat(Qt.RichText)
-        lay.addWidget(self.sys_model_label)
-        self.sys_label = QLabel("")   # compact one-liner, kept for tooltips and tests
+        self.side_monitor = SidebarMonitor()
+        self.side_monitor.clicked.connect(lambda: self.show_performance(True))
+        lay.addWidget(self.side_monitor)
+        self.meters = self.side_monitor.meters
+        self.sys_model_label = self.side_monitor.model_label
+        self.sys_label = QLabel("", side)   # compact one-liner, kept for tests
         self.sys_label.setVisible(False)
-        lay.addWidget(self.sys_label)
         return side
 
     def _build_center(self) -> QWidget:
         center = QWidget()
         center.setObjectName("canvas")
+        self.center = center
         lay = QVBoxLayout(center)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
         # ---- header ---------------------------------------------------
         head = QWidget()
-        head.setObjectName("header")
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(26, 14, 20, 8)
-        hl.setSpacing(8)
+        hl.setContentsMargins(22, 12, 16, 10)
+        hl.setSpacing(4)
+        self.back_btn = IconButton("arrow-left", "Back to the chat (Esc)")
+        self.back_btn.clicked.connect(lambda: self.show_performance(False))
+        self.back_btn.hide()
+        hl.addWidget(self.back_btn)
         self.title_label = QLabel("New chat")
         self.title_label.setObjectName("title")
+        self.title_label.setContentsMargins(6, 0, 0, 0)
         hl.addWidget(self.title_label, 1)
-
-        self.model_combo = QComboBox()
-        self.model_combo.setMinimumWidth(210)
-        self.model_combo.setToolTip("Which local model answers")
-        self.model_combo.currentTextChanged.connect(self._on_model_changed)
-        hl.addWidget(self.model_combo)
-        refresh = QPushButton("⟳")
-        refresh.setObjectName("icon")
-        refresh.setToolTip("Re-read the installed models from Ollama")
-        refresh.setCursor(Qt.PointingHandCursor)
-        refresh.clicked.connect(self.refresh_models)
-        hl.addWidget(refresh)
-
-        self.project_btn = QPushButton("Project: none")
-        self.project_btn.setObjectName("pill")
-        self.project_btn.setCursor(Qt.PointingHandCursor)
-        self.project_btn.setToolTip("Give the model your code: it reads the folder and picks "
-                                    "the files relevant to each question")
-        pmenu = QMenu(self)
-        pmenu.addAction("Open project folder…", self.open_project_dialog)
-        pmenu.addAction("Re-scan project", self.rescan_project)
-        pmenu.addAction("Close project", self.close_project)
-        self.project_btn.setMenu(pmenu)
-        hl.addWidget(self.project_btn)
-
-        self.regen_btn = QPushButton("↻")
-        self.regen_btn.setObjectName("icon")
-        self.regen_btn.setToolTip("Regenerate the last answer")
-        self.regen_btn.setCursor(Qt.PointingHandCursor)
-        self.regen_btn.clicked.connect(self.regenerate)
-        hl.addWidget(self.regen_btn)
-        self.settings_btn = QPushButton("⚙")
-        self.settings_btn.setObjectName("icon")
-        self.settings_btn.setToolTip("Settings: system prompt, temperature, context length")
+        find = IconButton("search", "Find a chat, model or action (Ctrl+K)")
+        find.clicked.connect(self.open_palette)
+        hl.addWidget(find)
+        self.perf_btn = IconButton("activity", "Performance (Ctrl+P)")
+        self.perf_btn.setCheckable(True)
+        self.perf_btn.clicked.connect(self.show_performance)
+        hl.addWidget(self.perf_btn)
+        self.settings_btn = IconButton("sliders-horizontal", "Settings (Ctrl+,)")
         self.settings_btn.setCheckable(True)
-        self.settings_btn.setCursor(Qt.PointingHandCursor)
         self.settings_btn.clicked.connect(self._toggle_settings)
         hl.addWidget(self.settings_btn)
         lay.addWidget(head)
 
-        # ---- conversation ---------------------------------------------
-        self.chat = ChatView(14)
+        self.pages = QStackedWidget()
+        self.chat_page = self._build_chat_page()
+        self.perf = PerformancePage()
+        self.pages.addWidget(self.chat_page)
+        self.pages.addWidget(self.perf)
+        lay.addWidget(self.pages, 1)
+        return center
+
+    def _build_chat_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.chat = ChatView(15)
         self.chat.prompt_chosen.connect(self._use_prompt)
         self.chat.regenerate_requested.connect(self.regenerate)
         self.chat.testdrive_requested.connect(self.open_testdrive)
@@ -352,7 +360,7 @@ class MainWindow(QMainWindow):
         # ---- composer -------------------------------------------------
         foot = QWidget()
         fl = QVBoxLayout(foot)
-        fl.setContentsMargins(0, 4, 0, 14)
+        fl.setContentsMargins(0, 4, 0, 12)
         fl.setSpacing(6)
 
         self.attach_label = QLabel("")
@@ -365,131 +373,286 @@ class MainWindow(QMainWindow):
         self.context_label.setVisible(False)
         fl.addWidget(_centered(self.context_label))
 
-        self.composer = QFrame()
-        self.composer.setObjectName("composer")
+        self.composer = Composer()
         cl = QVBoxLayout(self.composer)
-        cl.setContentsMargins(16, 10, 10, 10)
-        cl.setSpacing(6)
+        cl.setContentsMargins(10, 13, 10, 10)
+        cl.setSpacing(8)
         self.input = InputBox(self.send_or_stop)
-        self.input.focus_changed.connect(self._composer_focus)
-        cl.addWidget(self.input)
+        self.input.focus_changed.connect(lambda on: self.composer.focus.to(1.0 if on else 0.0))
+        # the text starts where the icons below it start (icons sit 10 px inside their buttons)
+        text_row = QHBoxLayout()
+        text_row.setContentsMargins(9, 0, 8, 0)
+        text_row.addWidget(self.input)
+        cl.addLayout(text_row)
         row = QHBoxLayout()
-        row.setSpacing(8)
-        self.attach_btn = QPushButton("＋  Attach file")
-        self.attach_btn.setObjectName("attach")
-        self.attach_btn.setCursor(Qt.PointingHandCursor)
-        self.attach_btn.setToolTip("Add a code file to your next message")
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        on = "BG" if theme.NAME == "light" else "SURFACE2"
+        self.attach_btn = IconButton("paperclip", "Attach code files (Ctrl+O)", on=on)
         self.attach_btn.clicked.connect(self.attach_files)
         row.addWidget(self.attach_btn)
+        self.project_btn = IconButton("folder", "", "Project: none", on=on)
+        self.project_btn.menu_mark = True
+        self.project_btn.setToolTip("Give the model your code: it reads the folder and picks "
+                                    "the files relevant to each question")
+        self.project_btn.clicked.connect(self._open_project_menu)
+        row.addWidget(self.project_btn)
         row.addStretch(1)
-        self.send_btn = QPushButton("↑")
-        self.send_btn.setObjectName("send")
-        self.send_btn.setFixedSize(38, 38)
-        self.send_btn.setCursor(Qt.PointingHandCursor)
-        self.send_btn.setToolTip("Send (Enter)")
+        self.model_combo = QComboBox()
+        self.model_combo.setObjectName("model")
+        self.model_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.model_combo.setMaximumWidth(300)
+        self.model_combo.setToolTip("Which local model answers")
+        self.model_combo.currentTextChanged.connect(self._on_model_changed)
+        row.addWidget(self.model_combo)
+        self.send_btn = IconButton("arrow-up", "Send (Enter)", kind="solid", size=38)
         self.send_btn.clicked.connect(self.send_or_stop)
         row.addWidget(self.send_btn)
         cl.addLayout(row)
         fl.addWidget(_centered(self.composer))
 
+        status = QHBoxLayout()
+        status.setSpacing(10)
+        status.addStretch(1)
         self.status_label = QLabel("")
         self.status_label.setObjectName("tiny")
-        self.status_label.setAlignment(Qt.AlignCenter)
-        fl.addWidget(self.status_label)
+        status.addWidget(self.status_label)
+        self.speed_trace = SpeedTrace()
+        self.speed_trace.hide()
+        status.addWidget(self.speed_trace)
+        status.addStretch(1)
+        fl.addLayout(status)
         lay.addWidget(foot)
-        return center
+        return page
 
-    def _build_drawer(self) -> QWidget:
-        self.settings_panel = QFrame()
+    DRAWER = 330
+
+    def _build_drawer(self, root: QWidget):
+        """Settings slide over the page instead of squeezing it, so no text has to re-wrap."""
+        self.settings_panel = QFrame(root)
         self.settings_panel.setObjectName("drawer")
-        self.settings_panel.setFixedWidth(310)
-        self.settings_panel.setVisible(False)
+        self.settings_panel.setFixedWidth(self.DRAWER)
+        self.drawer_open = motion.Glide(self.settings_panel, 0.0, motion.NORMAL, changed=self._place_drawer)
         lay = QVBoxLayout(self.settings_panel)
-        lay.setContentsMargins(18, 18, 18, 16)
+        lay.setContentsMargins(20, 14, 16, 18)
         lay.setSpacing(8)
 
-        h = QLabel("Settings")
-        h.setObjectName("title")
-        lay.addWidget(h)
-        lay.addSpacing(4)
+        def section(text: str):
+            label = QLabel(text)
+            label.setObjectName("section")
+            lay.addWidget(label)
 
-        sec = QLabel("SYSTEM PROMPT")
-        sec.setObjectName("section")
-        lay.addWidget(sec)
+        head = QHBoxLayout()
+        h = QLabel("Settings")
+        h.setObjectName("brand")
+        head.addWidget(h)
+        head.addStretch(1)
+        close = IconButton("x", "Close settings")
+        close.clicked.connect(lambda: self._toggle_settings(False))
+        head.addWidget(close)
+        lay.addLayout(head)
+        lay.addSpacing(6)
+
+        section("Theme")
+        self.theme_switch = Segmented([("light", "Light", "sun"), ("dark", "Dark", "moon"),
+                                       ("system", "System", "monitor")])
+        self.theme_switch.chosen.connect(self.set_theme)
+        lay.addWidget(self.theme_switch)
+        lay.addSpacing(12)
+
+        section("Instructions for the model")
         self.preset_combo = QComboBox()
-        self.preset_combo.addItem("Choose a preset…")
+        self.preset_combo.addItem("Choose a preset")
         self.preset_combo.addItems(SYSTEM_PRESETS.keys())
         self.preset_combo.currentIndexChanged.connect(self._on_preset)
         lay.addWidget(self.preset_combo)
         self.system_edit = QPlainTextEdit()
         self.system_edit.setObjectName("sysedit")
-        self.system_edit.setPlaceholderText("Instructions the model follows in this chat")
-        self.system_edit.setMinimumHeight(150)
+        self.system_edit.setPlaceholderText("What the model should always do in this chat")
+        self.system_edit.setMinimumHeight(140)
         self.system_edit.textChanged.connect(self._on_system_changed)
         lay.addWidget(self.system_edit, 1)
+        lay.addSpacing(12)
 
-        lay.addSpacing(6)
-        self.temp_label = QLabel()
-        lay.addWidget(self.temp_label)
-        self.temp_slider = QSlider(Qt.Horizontal)
-        self.temp_slider.setRange(0, 20)  # 0.0 - 2.0
-        self.temp_slider.valueChanged.connect(self._on_temp)
-        lay.addWidget(self.temp_slider)
-        hint = QLabel("0.2 for code and facts, 0.8 for ideas")
-        hint.setObjectName("muted")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
+        def slider(title: str, lo: int, hi: int, changed, note: str):
+            row = QHBoxLayout()
+            name = QLabel(title)
+            name.setObjectName("section")
+            value = QLabel()
+            value.setObjectName("muted")
+            row.addWidget(name)
+            row.addStretch(1)
+            row.addWidget(value)
+            lay.addLayout(row)
+            s = QSlider(Qt.Horizontal)
+            s.setRange(lo, hi)
+            s.setFixedHeight(24)
+            s.valueChanged.connect(changed)
+            lay.addWidget(s)
+            hint = QLabel(note)
+            hint.setObjectName("tiny")
+            hint.setWordWrap(True)
+            lay.addWidget(hint)
+            lay.addSpacing(12)
+            return s, value
 
-        lay.addSpacing(6)
-        self.ctx_label = QLabel()
-        lay.addWidget(self.ctx_label)
-        self.ctx_slider = QSlider(Qt.Horizontal)
-        self.ctx_slider.setRange(2, 32)  # x1024
-        self.ctx_slider.valueChanged.connect(self._on_ctx)
-        lay.addWidget(self.ctx_slider)
-        hint2 = QLabel("Bigger = sees more of your code, but uses more memory and starts answering later")
-        hint2.setObjectName("muted")
-        hint2.setWordWrap(True)
-        lay.addWidget(hint2)
-
-        lay.addSpacing(10)
+        self.temp_slider, self.temp_label = slider(
+            "Temperature", 0, 20, self._on_temp, "0.2 for code and facts, 0.8 for ideas")
+        self.ctx_slider, self.ctx_label = slider(
+            "Context length", 2, 32, self._on_ctx,
+            "Longer sees more of your code, but uses more memory and starts answering later")
         host = QLabel(f"Ollama at {self.host}")
         host.setObjectName("tiny")
         lay.addWidget(host)
-        return self.settings_panel
+        self.settings_panel.hide()
+
+    def _place_drawer(self):
+        root = self.centralWidget()
+        if root is None:
+            return
+        k = self.drawer_open.value
+        self.settings_panel.setFixedHeight(root.height())
+        self.settings_panel.move(round(root.width() - self.DRAWER * k), 0)
+        self.settings_panel.setVisible(k > 0.001)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_drawer()
 
     def _build_menu(self):
-        mb = self.menuBar()
-        file_menu = mb.addMenu("&File")
-        file_menu.addAction(QAction("New chat", self, shortcut=QKeySequence.New, triggered=self.new_chat))
-        file_menu.addAction(QAction("Open project folder…", self, shortcut="Ctrl+Shift+O",
-                                    triggered=self.open_project_dialog))
-        file_menu.addAction(QAction("Attach file…", self, shortcut="Ctrl+O", triggered=self.attach_files))
-        file_menu.addAction(QAction("Export chat as Markdown…", self, shortcut="Ctrl+E",
-                                    triggered=self.export_chat))
-        file_menu.addSeparator()
-        file_menu.addAction(QAction("Quit", self, shortcut=QKeySequence.Quit, triggered=self.close))
+        """One menu behind the "more" button. Actions also live on the window, which is
+        what keeps their shortcuts working without a menu bar."""
+        def act(text, slot, shortcut=None, checkable=False, icon="chevron-right"):
+            a = QAction(text, self)
+            a.setCheckable(checkable)
+            if shortcut:
+                a.setShortcut(QKeySequence(shortcut))
+            (a.toggled if checkable else a.triggered).connect(slot)
+            a.setData(icon)
+            self.addAction(a)
+            return a
 
-        view_menu = mb.addMenu("&View")
-        view_menu.addAction(QAction("Focus input", self, shortcut="Ctrl+L", triggered=self.input.setFocus))
-        view_menu.addAction(QAction("Stop generating", self, shortcut="Esc", triggered=self._escape))
-        view_menu.addAction(QAction("Toggle settings", self, shortcut="Ctrl+,",
-                                    triggered=lambda: self._toggle_settings(not self.settings_panel.isVisible())))
-        view_menu.addAction(QAction("Bigger text", self, shortcut="Ctrl+=", triggered=lambda: self._zoom(1)))
-        view_menu.addAction(QAction("Smaller text", self, shortcut="Ctrl+-", triggered=lambda: self._zoom(-1)))
-
-        self.auto_title_action = QAction("Auto-title chats with the model", self, checkable=True)
+        plain = lambda f: lambda *_: f()        # drop Qt's "checked" argument
+        self.auto_title_action = act("Name new chats with the model", lambda *_: None, checkable=True)
         self.auto_title_action.setToolTip("Uses one extra short model call per new chat")
-        self.monitor_action = QAction("Live system monitor", self, checkable=True)
-        self.monitor_action.setToolTip("RAM, CPU, GPU and temperatures, refreshed every 2 seconds")
-        self.monitor_action.toggled.connect(self._set_monitor)
-        opts = mb.addMenu("&Options")
-        opts.addAction(self.auto_title_action)
-        opts.addAction(self.monitor_action)
+        self.monitor_action = act("Live system monitor", self._set_monitor, checkable=True)
+        self.calm_action = act("Reduce motion", motion.set_reduced, checkable=True)
+        self.regen_action = act("Try the last question again", plain(self.regenerate), "Ctrl+Shift+R",
+                                icon="rotate-ccw")
+        self.menu_groups = [
+            [act("New chat", plain(self.new_chat), QKeySequence.New, icon="plus"),
+             act("Open project folder", plain(self.open_project_dialog), "Ctrl+Shift+O", icon="folder"),
+             act("Attach files", plain(self.attach_files), "Ctrl+O", icon="paperclip"),
+             act("Export chat as Markdown", plain(self.export_chat), "Ctrl+E", icon="download")],
+            [act("Find anything", plain(self.open_palette), "Ctrl+K", icon="search"),
+             act("Performance", plain(self._toggle_performance), "Ctrl+P", icon="activity"),
+             act("Settings", plain(lambda: self._toggle_settings(not self.drawer_open.target)), "Ctrl+,",
+                 icon="sliders-horizontal"),
+             act("Refresh models", plain(self.refresh_models), "Ctrl+R", icon="refresh-cw"),
+             self.regen_action,
+             act("Test what a model can do", plain(self.open_testdrive), "Ctrl+T", icon="flask-conical")],
+            [act("Bigger text", plain(lambda: self._zoom(1)), "Ctrl+=", icon="plus"),
+             act("Smaller text", plain(lambda: self._zoom(-1)), "Ctrl+-"),
+             self.monitor_action, self.auto_title_action, self.calm_action],
+            [act("About Plevel", plain(self._about)),
+             act("Quit", plain(self.close), QKeySequence.Quit, icon="x")],
+        ]
+        act("Focus input", plain(self.input.setFocus), "Ctrl+L")
+        act("Stop or go back", plain(self._escape), "Esc")
 
-        help_menu = mb.addMenu("&Help")
-        help_menu.addAction(QAction("Model test drive…", self, shortcut="Ctrl+T", triggered=self.open_testdrive))
-        help_menu.addAction(QAction("About", self, triggered=self._about))
+    def _open_menu(self):
+        menu = QMenu(self)
+        for i, group in enumerate(self.menu_groups):
+            if i:
+                menu.addSeparator()
+            menu.addActions(group)
+        menu.popup(self.menu_btn.mapToGlobal(self.menu_btn.rect().bottomLeft()))
+
+    def _open_project_menu(self):
+        menu = QMenu(self)
+        menu.addAction("Open project folder", self.open_project_dialog)
+        if self.project:
+            menu.addAction("Scan again", self.rescan_project)
+            menu.addAction("Close project", self.close_project)
+        top = self.project_btn.mapToGlobal(self.project_btn.rect().topLeft())
+        menu.popup(top - QPoint(0, menu.sizeHint().height() + 6))
+
+    # ------------------------------------------------- pages, theme, palette
+    def show_performance(self, on: bool):
+        page = self.perf if on else self.chat_page
+        self.perf_btn.setChecked(bool(on))
+        if self.pages.currentWidget() is page:
+            return
+
+        def change():
+            self.pages.setCurrentWidget(page)
+            self.back_btn.setVisible(bool(on))
+            self._update_title()
+        motion.crossfade(self.center, change)
+        if self.monitor:
+            self.monitor.set_detailed(bool(on))
+        if not on:
+            self.input.setFocus()
+            return
+        if self.speed:
+            self.perf.show_speed(self.speed, self.pending_model)
+        if self.last_stats:
+            self.perf.show_stats(self.last_stats, self.history)
+        elif not self.monitor:
+            self.perf.show_off()
+
+    def _toggle_performance(self):
+        self.show_performance(self.pages.currentWidget() is not self.perf)
+
+    def set_theme(self, mode: str):
+        """Switch light / dark / system with one dissolve over the whole window."""
+        if self._switching_theme:
+            return
+        self._switching_theme = True
+        bar = self.chat.scroll.verticalScrollBar()
+        at = bar.value()
+
+        def change():
+            theme.install(QApplication.instance(), mode)
+            for b in (self.attach_btn, self.project_btn):
+                b.on = "BG" if theme.NAME == "light" else "SURFACE2"
+            self.chat.rebuild()
+            if self.testdrive:
+                self.testdrive.recolour()
+        try:
+            motion.crossfade(self.centralWidget(), change, 320)
+        finally:
+            self._switching_theme = False
+        QTimer.singleShot(0, lambda: bar.setValue(at))
+        self.theme_switch.set_value(mode)
+        self.qs.setValue("theme", mode)
+
+    def _system_theme_changed(self, *_):
+        if theme.MODE == "system" and not self._switching_theme:
+            if theme.NAME != ("dark" if theme.system_is_dark() else "light"):
+                self.set_theme("system")
+
+    def open_palette(self):
+        if self.palette_.isVisible():
+            self.palette_.dismiss()
+            return
+        cmds = []
+        for group in self.menu_groups:
+            for a in group:
+                if a.isCheckable():
+                    state = "On" if a.isChecked() else "Off"
+                    cmds.append(Command(a.text(), a.toggle, "check", state, "option toggle"))
+                else:
+                    cmds.append(Command(a.text(), a.trigger, a.data(), a.shortcut().toString(),
+                                        "cpu gpu ram memory monitor speed" if a.text() == "Performance" else ""))
+        for mode, icon in (("light", "sun"), ("dark", "moon"), ("system", "monitor")):
+            cmds.append(Command(f"Use {mode} theme", lambda m=mode: self.set_theme(m), icon, "Theme", "colour color mode"))
+        for name in self.installed_models:
+            cmds.append(Command(name, lambda n=name: self.model_combo.setCurrentText(n), "cpu", "Model", "model switch"))
+        for row in self.db.list_chats(""):
+            cmds.append(Command(row["title"], lambda i=row["id"]: self._busy() or self.open_chat(i),
+                                "chevron-right", "Chat"))
+        self.palette_.open(cmds)
 
     # ----------------------------------------------------------- settings
     def _restore_settings(self):
@@ -504,7 +667,10 @@ class MainWindow(QMainWindow):
         self.system_edit.setPlainText(self.default_system)
         self.auto_title_action.setChecked(self.qs.value("auto_title", "false") == "true")
         self.monitor_action.setChecked(self.qs.value("monitor", "true") == "true")
-        self.chat.base_px = int(self.qs.value("font_px", 14))
+        self.calm_action.setChecked(self.qs.value("reduce_motion", "false") == "true")
+        self.chat.base_px = int(self.qs.value("text_px", 15))
+        self.theme_switch.set_value(theme.MODE)
+        QApplication.instance().styleHints().colorSchemeChanged.connect(self._system_theme_changed)
 
     def closeEvent(self, event):
         self.qs.setValue("geometry", self.saveGeometry())
@@ -512,7 +678,8 @@ class MainWindow(QMainWindow):
         self.qs.setValue("num_ctx", self.num_ctx())
         self.qs.setValue("system_prompt", self.system_edit.toPlainText())
         self.qs.setValue("auto_title", "true" if self.auto_title_action.isChecked() else "false")
-        self.qs.setValue("font_px", self.chat.base_px)
+        self.qs.setValue("text_px", self.chat.base_px)
+        self.qs.setValue("reduce_motion", "true" if self.calm_action.isChecked() else "false")
         self.qs.setValue("last_model", self.model_combo.currentText())
         self.qs.setValue("monitor", "true" if self.monitor_action.isChecked() else "false")
         self.qs.setValue("last_project", str(self.project.root) if self.project else "")
@@ -537,10 +704,10 @@ class MainWindow(QMainWindow):
         return self.ctx_slider.value() * 1024
 
     def _on_temp(self, v: int):
-        self.temp_label.setText(f"Temperature  ·  {v / 10:.1f}")
+        self.temp_label.setText(f"{v / 10:.1f}")
 
     def _on_ctx(self, v: int):
-        self.ctx_label.setText(f"Context length  ·  {v * 1024:,} tokens")
+        self.ctx_label.setText(f"{v * 1024:,} tokens")
 
     def _on_preset(self, idx: int):
         if idx <= 0:
@@ -553,19 +720,19 @@ class MainWindow(QMainWindow):
             self.db.update_chat(self.chat_id, system_prompt=self.system_edit.toPlainText())
 
     def _toggle_settings(self, show: bool):
-        self.settings_panel.setVisible(bool(show))
+        self.settings_panel.raise_()
+        self.drawer_open.to(1.0 if show else 0.0)
         self.settings_btn.setChecked(bool(show))
-
-    def _composer_focus(self, focused: bool):
-        self.composer.setProperty("focused", focused)
-        self.composer.style().unpolish(self.composer)
-        self.composer.style().polish(self.composer)
 
     def _zoom(self, delta: int):
         self.chat.set_base_px(max(11, min(22, self.chat.base_px + delta)))
 
     def _escape(self):
-        if self._busy():
+        if self.drawer_open.target:
+            self._toggle_settings(False)
+        elif self.pages.currentWidget() is self.perf:
+            self.show_performance(False)
+        elif self._busy():
             self.send_or_stop()
 
     def _use_prompt(self, text: str):
@@ -601,7 +768,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------- models
     def refresh_models(self):
-        self.status_label.setText("Connecting to Ollama…")
+        self.status_label.setText("Connecting to Ollama")
         self.model_worker = ModelListWorker(self.host)
         self.model_worker.done.connect(self._on_models)
         self.model_worker.failed.connect(self._on_models_failed)
@@ -621,7 +788,7 @@ class MainWindow(QMainWindow):
             small = [n for n in names if "1.5b" in n or ":1b" in n or ":3b" in n]
             self.model_combo.setCurrentText((small or names)[0])
         self.model_combo.blockSignals(False)
-        self.status_label.setText(f"Connected  ·  {len(names)} model(s) installed")
+        self.status_label.setText(f"Connected to Ollama, {len(names)} model{'s' if len(names) != 1 else ''} installed")
         if not names:
             self.ollama_error = "Ollama is running but has no models. Run:  ollama pull qwen2.5-coder:7b"
         self._render()
@@ -629,7 +796,7 @@ class MainWindow(QMainWindow):
     def _on_models_failed(self, err: str):
         self.ollama_error = (
             f"Can't reach Ollama at {self.host}.\n"
-            "Start it with:  sudo systemctl start ollama   (then click ⟳ to refresh)\n\n"
+            "Start it with:  sudo systemctl start ollama   and then press Ctrl+R\n\n"
             f"Details: {err}"
         )
         self.status_label.setText("Ollama not reachable")
@@ -650,12 +817,12 @@ class MainWindow(QMainWindow):
         d = datetime.fromtimestamp(ts).date()
         today = date.today()
         if d >= today:
-            return "TODAY"
+            return "Today"
         if d == today - timedelta(days=1):
-            return "YESTERDAY"
+            return "Yesterday"
         if d > today - timedelta(days=7):
-            return "PREVIOUS 7 DAYS"
-        return "OLDER"
+            return "Last 7 days"
+        return "Older"
 
     def reload_chat_list(self):
         self.chat_list.clear()
@@ -677,6 +844,9 @@ class MainWindow(QMainWindow):
                 self.chat_list.setCurrentItem(item)
 
     def _update_title(self):
+        if self.pages.currentWidget() is self.perf:
+            self.title_label.setText("Performance")
+            return
         title = "New chat"
         if self.chat_id is not None:
             chat = self.db.get_chat(self.chat_id)
@@ -687,6 +857,7 @@ class MainWindow(QMainWindow):
     def new_chat(self):
         if self._busy():
             return
+        self.show_performance(False)
         self.chat_id = None
         self.messages = []
         self.attachments = []
@@ -711,6 +882,7 @@ class MainWindow(QMainWindow):
         chat = self.db.get_chat(chat_id)
         if not chat:
             return
+        self.show_performance(False)
         self.chat_id = chat_id
         self.messages = [(m["role"], m["content"]) for m in self.db.get_messages(chat_id)]
         self.system_edit.blockSignals(True)
@@ -787,7 +959,7 @@ class MainWindow(QMainWindow):
     def _update_attach_label(self):
         if self.attachments:
             self.attach_label.setText("Attached: " + ", ".join(p.name for p in self.attachments)
-                                      + "   (sent with your next message)")
+                                      + ". Sent with your next message.")
             self.attach_label.setVisible(True)
         else:
             self.attach_label.setVisible(False)
@@ -816,12 +988,12 @@ class MainWindow(QMainWindow):
         if self.prepare_worker and self.prepare_worker.isRunning():
             self._cancel_prepare = True
             self.send_btn.setEnabled(False)
-            self.status_label.setText("Stopping…")
+            self.status_label.setText("Stopping")
             return
         if self.worker and self.worker.isRunning():
             self.worker.stop()
             self.send_btn.setEnabled(False)
-            self.status_label.setText("Stopping…")
+            self.status_label.setText("Stopping")
             return
         self.send()
 
@@ -837,7 +1009,10 @@ class MainWindow(QMainWindow):
         content = (text + "\n\n" + files).strip() if files else text
 
         if self.chat_id is None:
-            title = (text or self.attachments[0].name).splitlines()[0][:40]
+            first = (text or self.attachments[0].name).splitlines()[0]
+            title = first[:40]
+            if len(first) > 40 and " " in title:
+                title = title.rsplit(" ", 1)[0] + "…"      # never cut a word in half
             self.chat_id = self.db.create_chat(
                 model=model, system_prompt=self.system_edit.toPlainText(), title=title,
                 project=str(self.project.root) if self.project else "")
@@ -868,7 +1043,7 @@ class MainWindow(QMainWindow):
         self._cancel_prepare = False
         self.pending_model = model
         self._set_generating(True)
-        self.status_label.setText("Reading project…" if self.project else "Thinking…")
+        self.status_label.setText("Reading your project" if self.project else "")
         self.prepare_worker = PrepareWorker(
             self.project, self.system_edit.toPlainText(), list(self.messages), self.num_ctx())
         self.prepare_worker.ready.connect(self._on_prepared)
@@ -891,7 +1066,7 @@ class MainWindow(QMainWindow):
         self.worker.finished_ok.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
         self.worker.start()
-        self.status_label.setText("Thinking…")
+        self.status_label.setText("")
 
     def _on_prepare_failed(self, err: str):
         self.streaming_text = None
@@ -901,20 +1076,42 @@ class MainWindow(QMainWindow):
         self._render()
 
     def _set_generating(self, on: bool):
-        self.send_btn.setText("■" if on else "↑")
-        self.send_btn.setToolTip("Stop (Esc)" if on else "Send (Enter)")
-        self.send_btn.setProperty("busy", on)
+        self.send_btn.set_icon("square" if on else "arrow-up", "Stop (Esc)" if on else "Send (Enter)")
         self.send_btn.setEnabled(True)
-        self.send_btn.style().unpolish(self.send_btn)
-        self.send_btn.style().polish(self.send_btn)
-        self.regen_btn.setEnabled(not on)
+        self.regen_action.setEnabled(not on)
         self.model_combo.setEnabled(not on)
+        self.speed_trace.setVisible(False)
+        if on:
+            self.speed, self._token_times = [], []
+        else:
+            self._speed_timer.stop()
 
     def _on_token(self, piece: str):
         self.streaming_text = (self.streaming_text or "") + piece
         self.token_count += 1
+        self._token_times.append(time.time())
+        if not self._speed_timer.isActive():
+            self._speed_timer.start()
         if not self._render_timer.isActive():
             self._render_timer.start()
+
+    def _measure_speed(self):
+        """Tokens per second over the last moment, for the live readout and the graph."""
+        now = time.time()
+        first = self._token_times[0] if self._token_times else now
+        self._token_times = [t for t in self._token_times if t > now - 1.5]
+        if not self.speed:
+            self._speed_start = first
+        span = min(1.5, now - self._speed_start)
+        if span < 0.3:
+            return
+        tps = len(self._token_times) / span
+        self.speed.append((now, tps))
+        self.speed_trace.set([v for _, v in self.speed])
+        self.speed_trace.setVisible(len(self.speed) > 1)
+        self.status_label.setText(f"Writing, {tps:.0f} tokens per second")
+        if self.pages.currentWidget() is self.perf:
+            self.perf.show_speed(self.speed, self.pending_model)
 
     def _on_finished(self, full: str):
         elapsed = max(time.time() - self.t_start, 0.001)
@@ -926,7 +1123,7 @@ class MainWindow(QMainWindow):
                 self.db.add_message(self.chat_id, "assistant", full)
         self._set_generating(False)
         self.status_label.setText(
-            f"{self.token_count} tokens in {elapsed:.1f}s  ·  {tps:.1f} tokens/second")
+            f"{self.token_count} tokens in {elapsed:.1f} s, {tps:.1f} per second")
         self._render()
         self.reload_chat_list()
         self.reply_done.emit(full, tps, self.pending_model)
@@ -979,7 +1176,7 @@ class MainWindow(QMainWindow):
         if not self.project:
             return
         proj = self.project
-        self.context_label.setText(f"Scanning {proj.name}…")
+        self.context_label.setText(f"Scanning {proj.name}")
         self.context_label.setVisible(True)
         self.index_worker = IndexWorker(proj)
         self.index_worker.done.connect(lambda n, proj=proj: self._on_indexed(proj, n))
@@ -1030,14 +1227,14 @@ class MainWindow(QMainWindow):
         tip = ""
         if info:
             nf = len(info["files"])
-            text += (f"  ·  last question used {info['chunks']} snippet{'s' if info['chunks'] != 1 else ''} "
+            text += (f". The last question used {info['chunks']} snippet{'s' if info['chunks'] != 1 else ''} "
                      f"from {nf} file{'s' if nf != 1 else ''} "
                      f"(~{info['project_tokens'] / 1000:.1f}k of {info['num_ctx'] // 1024}k tokens)")
             if info["history_dropped"]:
                 notes.append(f"{info['history_dropped']} older messages left out to fit")
             tip = "Files used:\n" + "\n".join(info["files"]) if info["files"] else ""
         if notes:
-            text += "  ·  " + ", ".join(notes)
+            text += ". " + ", ".join(notes).capitalize()
         self.context_label.setText(text)
         self.context_label.setToolTip(tip)
         self.context_label.setVisible(True)
@@ -1046,73 +1243,31 @@ class MainWindow(QMainWindow):
     def _set_monitor(self, on: bool):
         if on and not self.monitor:
             self.monitor = SystemMonitor(self.host, 2.0)
+            self.monitor.set_detailed(self.pages.currentWidget() is self.perf)
             self.monitor.stats.connect(self._on_stats)
             self.monitor.start()
         elif not on and self.monitor:
             self.monitor.stop()
             self.monitor.wait(3000)
             self.monitor = None
+            self.last_stats = None
             self.sys_label.setText("")
-            for lbl, bar in self.sys_widgets.values():
-                lbl.setText("monitor off")
-                bar.setValue(0)
-            self.sys_model_label.setText("")
-
-    def _set_bar(self, key: str, text: str, pct: float, color: str):
-        lbl, bar = self.sys_widgets[key]
-        lbl.setText(text)
-        bar.setValue(int(max(0, min(100, pct))))
-        if self._bar_colors.get(key) != color:
-            self._bar_colors[key] = color
-            bar.setStyleSheet(f"QProgressBar::chunk {{ background-color: {color}; border-radius: 2px; }}")
-
-    @staticmethod
-    def _temp_html(t: float | None, warn: float, hot: float) -> str:
-        if t is None:
-            return f'<span style="color:{theme.SUBTLE};">temp n/a</span>'
-        return f'<span style="color:{level_color(t, warn, hot)};">{t:.0f}°C</span>'
+            self.side_monitor.switch_off()
+            self.perf.show_off()
 
     def _on_stats(self, st: dict):
+        if self.monitor is None:
+            return                      # a reading that was on its way when it was turned off
         self.last_stats = st
-        self._set_bar("ram", f"RAM  {st['ram_used']:.1f} / {st['ram_total']:.1f} GB  ·  {st['ram_pct']:.0f}%",
-                      st["ram_pct"], level_color(st["ram_pct"], 80, 92))
-        cpu_t = st["cpu_temp"]
-        self._set_bar("cpu", f"CPU  {st['cpu_pct']:.0f}%  ·  {self._temp_html(cpu_t, 85, 95)}",
-                      st["cpu_pct"], level_color(st["cpu_pct"], 85, 97))
+        self.history.add(st)
+        self.side_monitor.show_stats(st)
+        if self.pages.currentWidget() is self.perf:
+            self.perf.show_stats(st, self.history)
         g = st["gpu"]
-        compact = f"RAM {st['ram_pct']:.0f}%  ·  CPU {st['cpu_pct']:.0f}%"
-        if cpu_t is not None:
-            compact += f" {cpu_t:.0f}°C"
+        parts = [self.meters["ram"].text(), self.meters["cpu"].text()]
         if g:
-            util = g["util"] or 0
-            power = f"  ·  {g['power']:.0f} W" if g.get("power") else ""
-            self._set_bar("gpu", f"GPU  {util:.0f}%  ·  {self._temp_html(g['temp'], 78, 87)}{power}",
-                          util, level_color(util, 85, 97))
-            if g["mem_total"]:
-                pct = 100 * (g["mem_used"] or 0) / g["mem_total"]
-                self._set_bar("vram", f"VRAM  {(g['mem_used'] or 0) / 1024:.1f} / {g['mem_total'] / 1024:.1f} GB",
-                              pct, level_color(pct, 85, 95))
-                compact += f"  ·  GPU {util:.0f}%"
-                if g["temp"] is not None:
-                    compact += f" {g['temp']:.0f}°C"
-                compact += f"  ·  VRAM {(g['mem_used'] or 0) / 1024:.1f}/{g['mem_total'] / 1024:.1f} GB"
-        else:
-            self._set_bar("gpu", "GPU  not detected (nvidia-smi not found)", 0, theme.GREEN)
-            self._set_bar("vram", "VRAM  n/a", 0, theme.GREEN)
-        self.sys_label.setText(compact)
-
-        models = st.get("ollama") or []
-        if models:
-            lines = []
-            for m in models:
-                gpu_pct = m["gpu_pct"]
-                where = ("all on GPU" if gpu_pct >= 100 else
-                         "all on CPU (slow)" if gpu_pct == 0 else
-                         f"{gpu_pct}% GPU / {100 - gpu_pct}% CPU (slower)")
-                lines.append(f"Loaded: <b>{m['name']}</b>, {where}")
-            self.sys_model_label.setText("<br>".join(lines))
-        else:
-            self.sys_model_label.setText("No model loaded yet. It loads on your first message.")
+            parts += [self.meters["gpu"].text(), self.meters["vram"].text()]
+        self.sys_label.setText(", ".join(parts))
 
     # ----------------------------------------------------------- rendering
     def _render(self, scroll_bottom: bool = False):

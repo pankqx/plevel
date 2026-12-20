@@ -14,7 +14,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
 # never pick up a real deep brain (llama-server) running on this machine
 os.environ["PLEVEL_DEEP_HOST"] = "off"
-os.environ["PLEVEL_SKIN"] = "classic"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -136,7 +135,7 @@ def main():
 
     # live system monitor
     assert wait(app, lambda: win.sys_label.text() != "", 6), "monitor produced no stats"
-    assert win.sys_widgets["ram"][0].text().startswith("RAM"), win.sys_widgets["ram"][0].text()
+    assert win.meters["ram"].text().startswith("RAM"), win.meters["ram"].text()
     assert "qwen2.5-coder:7b" in win.sys_model_label.text() and "60% GPU" in win.sys_model_label.text()
     print("   status bar:", win.sys_label.text())
     win.monitor_action.setChecked(False)

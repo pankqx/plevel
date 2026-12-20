@@ -238,7 +238,7 @@ class TestDriveDialog(QDialog):
         lay.addWidget(self.table, 1)
 
         self.bar = QProgressBar()
-        self.bar.setFixedHeight(4)
+        self.bar.setFixedHeight(6)
         self.bar.setTextVisible(False)
         lay.addWidget(self.bar)
         self.summary = QLabel("")
@@ -271,7 +271,7 @@ class TestDriveDialog(QDialog):
     def _fill_table(self):
         self.table.setRowCount(len(TESTS))
         for i, t in enumerate(TESTS):
-            for c, text in enumerate((t.title, t.skill, "·", "")):
+            for c, text in enumerate((t.title, t.skill, "Not run", "")):
                 it = QTableWidgetItem(text)
                 it.setForeground(QColor(theme.TEXT if c == 0 else theme.MUTED))
                 self.table.setItem(i, c, it)
@@ -285,6 +285,14 @@ class TestDriveDialog(QDialog):
         self.table.setItem(i, 3, QTableWidgetItem(note))
         for c in (0, 1, 3):
             self.table.item(i, c).setForeground(QColor(theme.TEXT if c == 0 else theme.MUTED))
+
+    def recolour(self):
+        """The theme changed: give the table its new text colours."""
+        for i in range(self.table.rowCount()):
+            for c in range(4):
+                it = self.table.item(i, c)
+                word = {"PASS": theme.GREEN, "FAIL": theme.DANGER}.get(it.text()) if c == 2 else None
+                it.setForeground(QColor(word or (theme.TEXT if c == 0 else theme.MUTED)))
 
     # -- run
     def start(self):
@@ -303,14 +311,14 @@ class TestDriveDialog(QDialog):
         for t in TESTS:
             if t not in self.queue:
                 self.results.append(Result(t, skipped=True))
-                self._set_row(t, "skipped", "open a project folder to include this one", theme.SUBTLE)
+                self._set_row(t, "Skipped", "Open a project folder to include this one", theme.MUTED)
         self.total = len(self.queue)
         self.bar.setRange(0, self.total)
         self.bar.setValue(0)
         self.running = True
         self.export_btn.setEnabled(False)
         self.start_btn.setText("Stop")
-        self.summary.setText(f"Running on {self.model}…")
+        self.summary.setText(f"Running on {self.model}")
         self._next()
 
     def stop(self):
@@ -328,7 +336,7 @@ class TestDriveDialog(QDialog):
             self._finish()
             return
         self.current = self.queue.pop(0)
-        self._set_row(self.current, "running…", "", theme.ACCENT)
+        self._set_row(self.current, "Running", "", theme.LINK)
         if not self.win.run_prompt(self.current.prompt):
             QTimer.singleShot(500, lambda t=self.current: self._retry(t))
             return

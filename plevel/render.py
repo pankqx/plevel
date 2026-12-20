@@ -17,7 +17,10 @@ import markdown
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
 from pygments.lexers import TextLexer, get_lexer_by_name, guess_lexer
-from pygments.styles import get_style_by_name
+from pygments.style import Style
+from pygments.token import (
+    Comment, Generic, Keyword, Name, Number, Operator, String, Token,
+)
 from pygments.util import ClassNotFound
 
 from . import theme
@@ -117,7 +120,11 @@ def normalize_lists(text: str) -> str:
 def md_to_html(text: str, caret: str = "") -> str:
     _MD.reset()
     out = _MD.convert(normalize_lists(text))
-    out = out.replace("<table>", '<table border="0" cellspacing="0" cellpadding="8" width="100%">')
+    out = out.replace("<table>", '<table border="0" cellspacing="0" cellpadding="8" width="100%" style="margin-top:8px;">')
+    # the last paragraph must not push empty space under itself
+    i = out.rfind("<p>")
+    if i >= 0 and out.endswith("</p>"):
+        out = out[:i] + '<p style="margin-bottom:0px;">' + out[i + 3:]
     if caret:
         # put the typing caret at the end of the last paragraph, heading or list item
         m = _TAIL.search(out)
@@ -129,16 +136,26 @@ _TAIL = re.compile(r"(</(?:p|li|h[1-6])>)(?:\s*</(?:ul|ol)>)*\s*$")
 
 
 # --------------------------------------------------------------- highlight
-def _style():
-    for name in ("one-dark", "github-dark", "monokai"):
-        try:
-            return get_style_by_name(name)
-        except ClassNotFound:
-            continue
-    return get_style_by_name("default")
+def _make_style(c: dict) -> type[Style]:
+    """Code colours built from the theme, so code looks like part of the app."""
+    class PlevelStyle(Style):
+        styles = {
+            Token: c["TEXT"],
+            Comment: f"italic {c['SYN_COMMENT']}",
+            Keyword: c["SYN_KEYWORD"], Operator.Word: c["SYN_KEYWORD"],
+            Name.Function: f"bold {c['SYN_NAME']}", Name.Class: f"bold {c['SYN_NAME']}",
+            Name.Tag: c["SYN_KEYWORD"], Name.Attribute: c["SYN_NAME"], Name.Decorator: c["SYN_BUILTIN"],
+            Name.Builtin: c["SYN_BUILTIN"], Name.Exception: c["SYN_NUMBER"],
+            String: c["SYN_STRING"], String.Doc: f"italic {c['SYN_COMMENT']}",
+            Number: c["SYN_NUMBER"], Keyword.Constant: c["SYN_NUMBER"],
+            Generic.Deleted: c["DANGER"], Generic.Inserted: c["GREEN"],
+            Generic.Heading: f"bold {c['TEXT']}", Generic.Subheading: f"bold {c['TEXT']}",
+        }
+    return PlevelStyle
 
 
-_FORMATTER = HtmlFormatter(noclasses=True, nowrap=True, style=_style())
+_FORMATTERS = {name: HtmlFormatter(noclasses=True, nowrap=True, style=_make_style(colours))
+               for name, colours in theme.PALETTES.items()}
 
 
 def _lexer(lang: str, code: str):
@@ -157,10 +174,10 @@ def _lexer(lang: str, code: str):
 
 def highlight_html(code: str, lang: str = "", base_px: int = 13) -> str:
     """Highlighted code as HTML. `pre-wrap` makes long lines wrap instead of scrolling."""
-    body = highlight(code, _lexer(lang, code), _FORMATTER) if code else ""
+    body = highlight(code, _lexer(lang, code), _FORMATTERS[theme.NAME]) if code else ""
     return (
         f'<pre style="margin:0; white-space:pre-wrap; color:{theme.TEXT}; '
-        f"font-family:{MONO_CSS}; font-size:{base_px}px; line-height:140%;\">"
+        f"font-family:{MONO_CSS}; font-size:{base_px}px; line-height:145%;\">"
         f"{body.rstrip()}</pre>"
     )
 
