@@ -19,8 +19,9 @@ QT_QPA_PLATFORM=offscreen python tests/test_context.py
 QT_QPA_PLATFORM=offscreen python tests/test_monitor.py
 QT_QPA_PLATFORM=offscreen python tests/test_testdrive.py
 QT_QPA_PLATFORM=offscreen python tests/test_deep.py
+QT_QPA_PLATFORM=offscreen python tests/test_ui.py
 ```
-All five must print `ALL OK`. Tests use `tests/fake_ollama.py` (a fake server), so no model or GPU is needed.
+All six must print `ALL OK`. Tests use `tests/fake_ollama.py` (a fake server), so no model or GPU is needed.
 Tests set `XDG_CONFIG_HOME` to a temp dir so they never touch real settings; keep that line.
 For visual changes, render a screenshot with `widget.grab().save(...)` under the offscreen platform and look at it.
 
@@ -28,16 +29,19 @@ For visual changes, render a screenshot with `widget.grab().save(...)` under the
 | File | Job |
 |---|---|
 | `__main__.py` | Entry point: loads fonts, applies the stylesheet, opens the window. |
-| `main_window.py` | `MainWindow`: sidebar (chat list + live monitor), header, composer, settings drawer, menus, and all app logic (send, regenerate, stop, projects, attachments, export). Workers: `PrepareWorker`, `IndexWorker`. |
+| `main_window.py` | `MainWindow`: sidebar, header, chat page, settings panel, menu, and all app logic (send, regenerate, stop, projects, attachments, export). Workers: `PrepareWorker`, `IndexWorker`. |
 | `chat_view.py` | `ChatView`: per-message widgets (user bubble, assistant message, code card, document card, welcome page). Single entry point: `ChatView.sync(messages, streaming, model, error)`. |
 | `render.py` | `split_segments` (prose / code / ```markdown doc), `md_to_html`, `normalize_lists`, `highlight_html`, `suggest_filename`. |
-| `theme.py` | Design tokens, `load_fonts()`, `stylesheet()`, `document_css()`. Skins: `classic` and `overclock-{ice,toxic,crimson}`; `detect_skin()` follows the Roamsa desktop, `apply_skin()` sets the tokens. Read colours as `theme.X` at use time (never copy them at import). Change colours and spacing here, not inline. |
+| `theme.py` | Design tokens for light and dark, `load_fonts()`, `font()`, `stylesheet()`, `document_css()`. `install(app, mode)` switches a running app. Read colours as `theme.X` at use time (never copy them at import). Add a colour to both palettes. |
+| `motion.py` | Every animation: `Glide` (eased value), `crossfade`, `fade_in`, `SmoothScrollArea`. Nothing may loop while idle. |
+| `gauges.py`, `perf_page.py` | Painted instruments; the performance page and the sidebar monitor. |
+| `controls.py`, `icons.py`, `palette.py` | Icon buttons and segmented switch; tinted SVG icons; the Ctrl+K palette. |
 | `context.py` | Project-as-context: `git ls-files` scan, 40-line chunks, keyword scoring, token budget, `build_messages`. |
 | `ollama_client.py` | `ModelListWorker`, `ChatWorker` (streaming), `TitleWorker`. Models named `deep · …` go to the local llama-server (`deep_model()`, `deep_stream()`), everything else to Ollama. |
-| `monitor.py` | `SystemMonitor`: RAM, CPU, GPU via `nvidia-smi`, temperatures, Ollama model placement. |
+| `monitor.py` | `SystemMonitor`: RAM, CPU, GPU via `nvidia-smi`, temperatures, Ollama model placement; `set_detailed()` adds cores, disk, network and top apps. `History`, `verdict()`. |
 | `db.py` | SQLite chat history (chats, messages; `project` column). |
 | `testdrive.py` | Test Drive: 8 graded prompts, auto-graders, Markdown report export. |
-| `assets/` | Bundled Inter and JetBrains Mono fonts (SIL OFL), icons. |
+| `assets/` | Bundled fonts (SIL OFL) and Lucide icons (ISC). |
 
 ## Conventions and gotchas
 - UI is native Qt widgets, not a web view (avoids Chromium sandbox issues on Ubuntu 24.04). Do not add QtWebEngine.
@@ -46,7 +50,8 @@ For visual changes, render a screenshot with `widget.grab().save(...)` under the
 - Widgets are transparent by default; only `QMainWindow, QDialog` get the background colour. Give any new panel an `objectName` and style it in `theme.py`.
 - Qt rich text supports only a CSS subset. Wrapping code uses `white-space: pre-wrap`; avoid `overflow`, flexbox, etc.
 - Context budget: about 3.5 characters per token; answer reserve is `min(1200, num_ctx // 4)`; the project gets at most 55% of the window.
-- Inter (variable) exposes only regular and bold in Qt, so do not rely on other weights.
+- Hanken Grotesk ships in 400, 500, 600 and 700; Bricolage Grotesque only in 700.
+- Read `docs/DESIGN.md` before changing how anything looks. No glass, blur, glow or gradients.
 - Keep `README.md` in step with user-visible changes, and add or extend a test for each fix.
 
 ## Good first changes
