@@ -1,5 +1,6 @@
 """Tests for project indexing and context building.   python tests/test_context.py"""
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -96,6 +97,26 @@ def test_budget_and_history_trimming():
         if ctx >= 4096:
             assert "src/mod3.py" in info["files"], (ctx, info)
     print("   budget ok; 8192-ctx project tokens:", info["project_tokens"])
+
+
+def test_rules_and_notes():
+    root = make_project()
+    write(root, "AGENTS.md", "# Rules\n\n- Never use tabs.\n" + "- one more rule\n" * 400)
+    p = Project(root)
+    p.refresh()
+    system = build_messages("sys", [("user", "where do people sign in?")], p, 4096)[0][0]["content"]
+    assert "Never use tabs" in system and "What this project is" not in system
+    # the VS Code extension read the project: its notes find the file, and say what the project is
+    write(root, ".plevel/notes.json", json.dumps({"version": 1, "overview": "A small shop.", "rules": "- Only spaces.",
+          "files": {"app/main.py": {"note": "Lets people sign in."}}}))
+    p.refresh()
+    msgs, info = build_messages("sys", [("user", "where do people sign in?")], p, 4096)
+    system = msgs[0]["content"]
+    assert "A small shop." in system and "- Only spaces." in system and info["files"][0] == "app/main.py", info
+    assert not any(x.startswith(".plevel") for x in p.paths())
+    assert est_tokens(system) < 4096 - 1000
+    write(root, ".plevel/notes.json", "{broken")
+    assert p.notes()["files"] == {}
 
 
 def test_no_project_still_trims():

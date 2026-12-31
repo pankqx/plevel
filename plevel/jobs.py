@@ -21,7 +21,7 @@ from datetime import date
 from pathlib import Path
 
 from . import export, web
-from .context import Project, est_tokens, project_block, rank
+from .context import Project, about, est_tokens, project_block, rank
 from .documents import Document
 from .ollama_client import Call, ModelError, ModelInfo, Stopped, follow, is_deep
 from .progress import Progress
@@ -228,8 +228,9 @@ class Material:
 
     def _project(self, query: str, budget: int) -> str:
         tree = self.project.tree_text(min(300, budget // 6))
-        chosen, key = self.project.retrieve(query, budget - est_tokens(tree) - 120)
-        return project_block(self.project, chosen, key, tree)
+        intro = about(self.project, budget // 6)
+        chosen, key = self.project.retrieve(query, budget - est_tokens(tree) - est_tokens(intro) - 120)
+        return project_block(self.project, chosen, key, tree, intro)
 
     def rules(self) -> str:
         out = []

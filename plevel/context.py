@@ -17,6 +17,7 @@ embeddings, so it is fast and needs no extra model.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -36,7 +37,7 @@ TEXT_EXTS = {
 }
 SPECIAL_NAMES = {"Dockerfile", "Makefile", "CMakeLists.txt", "Procfile", ".gitignore", ".env.example"}
 IGNORE_DIRS = {
-    ".git", "node_modules", ".venv", "venv", "env", "__pycache__", "dist", "build", ".next",
+    ".git", ".plevel", "node_modules", ".venv", "venv", "env", "__pycache__", "dist", "build", ".next",
     ".nuxt", "target", ".idea", ".vscode", ".gradle", "vendor", "coverage", ".cache", ".pytest_cache",
     ".mypy_cache", "site-packages", ".dart_tool", "Pods", "bin", "obj", ".svn", ".hg",
 }
@@ -53,6 +54,8 @@ PROJECT_SHARE = 0.55           # max share of the remaining window for project c
 TREE_TOKEN_CAP = 500
 KEY_FILES = ("README.md", "readme.md", "README.rst", "package.json", "pyproject.toml",
              "requirements.txt", "pom.xml", "build.gradle", "Cargo.toml", "go.mod")
+
+GUIDES = ("AGENTS.md", "agents.md", "CLAUDE.md", ".cursorrules", ".github/copilot-instructions.md", "CONTRIBUTING.md")
 
 STOPWORDS = {
     "the", "and", "for", "that", "this", "with", "how", "what", "why", "can", "you", "are",
@@ -93,10 +96,11 @@ class Chunk:
 
 
 def rank(chunks: list[Chunk], query: str, budget_tokens: int, named: set[str] = frozenset(),
-         prose: bool = False) -> list[Chunk]:
+         prose: bool = False, notes: dict[str, str] | None = None) -> list[Chunk]:
     """The chunks that share the most telling words with `query`, best first until the budget
     is used up, then put back in reading order. Words found in few chunks count for more.
-    `prose` also matches singular and plural ("risks" finds "risk") and years and amounts."""
+    `prose` also matches singular and plural ("risks" finds "risk") and years and amounts.
+    `notes` say in plain words what a file is for, so "sign in" can find auth.py."""
     if not chunks or budget_tokens <= 0:
         return []
     terms = query_terms(query)
@@ -120,6 +124,8 @@ def rank(chunks: list[Chunk], query: str, budget_tokens: int, named: set[str] = 
         score = sum((1 + math.log(n)) * idf[t] for t, n in counts.items())
         plower = c.path.lower()
         score += sum(2.0 * idf[t] for t in terms if t in plower)
+        if notes and c.path in notes:
+            score += sum(1.2 * idf[t] for t in terms if t in notes[c.path].lower())
         if c.path in named:
             score += 50
         if score > 0:
@@ -142,6 +148,7 @@ class Project:
         self.root = Path(root).resolve()
         self.name = self.root.name
         self._files: dict[str, tuple[float, int, list[Chunk]]] = {}
+        self._notes: tuple[float, dict] = (0.0, {"overview": "", "rules": "", "files": {}})
         self.skipped_large = 0
         self.truncated = False
 
@@ -257,6 +264,25 @@ class Project:
             out.append(ln)
         return "\n".join(out)
 
+    def notes(self) -> dict:
+        """What the Plevel extension for VS Code wrote down when it read this project, if it did:
+        {"overview", "rules", "files": {path: note}}. Without that, the start of AGENTS.md is the rules."""
+        f = self.root / ".plevel" / "notes.json"
+        try:
+            stamp = f.stat().st_mtime
+            if self._notes[0] != stamp:
+                d = json.loads(f.read_text(encoding="utf-8"))
+                self._notes = (stamp, {"overview": str(d.get("overview", "")), "rules": str(d.get("rules", "")),
+                                       "files": {p: str(n.get("note", "")) for p, n in d.get("files", {}).items()}})
+        except (OSError, ValueError, AttributeError):
+            self._notes = (0.0, {"overview": "", "rules": "", "files": {}})
+        out = self._notes[1]
+        if not out["rules"]:
+            guide = next((self._files[g][2] for g in GUIDES if self._files.get(g) and self._files[g][2]), None)
+            if guide:
+                out = {**out, "rules": guide[0].text}
+        return out
+
     # ----------------------------------------------------------- retrieval
     def retrieve(self, query: str, budget_tokens: int) -> tuple[list[Chunk], list[Chunk]]:
         """Return (relevant_chunks, key_file_chunks) that fit in budget_tokens."""
@@ -264,7 +290,7 @@ class Project:
         all_chunks = [c for _, _, chunks in self._files.values() for c in chunks]
         # files named in the question get a big boost
         named = {rel for rel in self._files if Path(rel).name.lower() in qlower or rel.lower() in qlower}
-        chosen = rank(all_chunks, query, budget_tokens, named)
+        chosen = rank(all_chunks, query, budget_tokens, named, notes=self.notes()["files"])
         if not all_chunks or budget_tokens <= 0:
             return [], []
         used = sum(c.tokens + 25 for c in chosen)
@@ -290,14 +316,34 @@ def _fence(chunk: Chunk) -> str:
     return f"### {chunk.path} (lines {chunk.start}-{chunk.end})\n```{ext}\n{chunk.text}\n```"
 
 
+def cut(text: str, tokens: int) -> str:
+    """The start of a text, ending at a line."""
+    if est_tokens(text) <= tokens:
+        return text
+    return text[:int(tokens * 3.5)].rsplit("\n", 1)[0].rstrip() + "\n..."
+
+
+def about(project: Project, budget: int) -> str:
+    """The project's rules and what it is, in at most `budget` tokens."""
+    n = project.notes()
+    parts = []
+    if n["rules"].strip():
+        parts.append("Rules of this project. Follow them:\n" + cut(n["rules"].strip(), int(budget * 0.55)))
+    if n["overview"].strip():
+        parts.append("What this project is:\n" + cut(n["overview"].strip(), int(budget * 0.4)))
+    return "\n\n".join(parts)
+
+
 def project_block(project: Project, chosen: list[Chunk], key_chunks: list[Chunk],
-                  tree: str | None = None) -> str:
+                  tree: str | None = None, intro: str = "") -> str:
     parts = [
         f"PROJECT CONTEXT: the user opened the folder '{project.name}'. Use the files below when "
         "they are relevant. Only part of the project is shown; if the answer depends on code you "
         "cannot see, say so and name the file you would need instead of guessing.",
         "File list:\n" + (tree if tree is not None else project.tree_text()),
     ]
+    if intro:
+        parts.insert(1, intro)
     if chosen:
         parts.append("Relevant code:\n" + "\n\n".join(_fence(c) for c in chosen))
     if key_chunks:
@@ -317,10 +363,11 @@ def build_messages(system: str, history: list[tuple[str, str]], project: Project
     block = ""
     if project and project.file_count:
         tree = project.tree_text(min(TREE_TOKEN_CAP, int(avail * 0.15)))
-        tree_cost = est_tokens(tree) + 120
+        intro = about(project, int(avail * 0.16))
+        tree_cost = est_tokens(tree) + est_tokens(intro) + 120
         code_budget = max(int(avail * PROJECT_SHARE) - tree_cost, 0)
         chosen, key_chunks = project.retrieve(query, code_budget)
-        block = project_block(project, chosen, key_chunks, tree)
+        block = project_block(project, chosen, key_chunks, tree, intro)
 
     system_full = (system.strip() + "\n\n" + block).strip() if block else system.strip()
     project_tokens = est_tokens(block) if block else 0
