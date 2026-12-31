@@ -9,6 +9,7 @@ A desktop app for working with the AI models on your own computer, through [Olla
 ## What it does
 
 - **Answers on a map.** Every question becomes a card. Click any card and the next question grows from it: down for a follow-up, to the side for a new thought. Zoom out and forty cards fit in one look. **Go deeper**, **Simpler** and **Example** are one click.
+- **A map you arrange yourself**: move, resize, rename and colour the cards, name the map, write notes on it, connect cards, and choose between three shapes
 - **Explore a topic**: a map of short cards instead of one long answer
 - **Reads documents**: PDF, Word, PowerPoint, text, scans and photos (with OCR). Long ones are read part by part
 - **Writes files**: ask for a Word document or a presentation and get a real `.docx` or `.pptx`. Any answer can also be saved as Word, PowerPoint, PDF or Markdown
@@ -64,10 +65,20 @@ To build it yourself: `py -m pip install -r requirements.txt pyinstaller`, then 
 | Send | `Enter` (`Shift+Enter` for a new line) |
 | Ask about a card | Click it, then type. Above the message box you see what the question grows from |
 | Ask something unrelated on the same map | Click the empty ground, or **New stem** |
-| Read a card at full size | Double-click it, or the arrows on its corner |
+| Read a card at full size | Double-click its text, or the arrows on its corner |
 | See the whole map | `F`, or the frame in the corner. `Ctrl`+scroll zooms, dragging moves |
 | Walk from card to card | `Alt`+arrows |
 | Map, side by side, reading | `Ctrl+1`, `Ctrl+2`, `Ctrl+3` |
+| Move a card | Drag it; what grew from it follows. `Alt`+drag moves the card alone |
+| Resize a card | Drag its lower right corner. Double-click that corner for the usual size |
+| Rename a card | Double-click its headline |
+| Colour a card | The palette on its corner |
+| Name the map | Right-click the empty ground, **Name this map**. Later, double-click the name to change it |
+| Write a note | Double-click the empty ground, or `Ctrl+Shift+N` |
+| Connect two cards | The dots on a card, **Connect with another card**, then click the other one |
+| Choose several cards | `Ctrl`+click, or `Shift`+drag across them |
+| Shape, colours, background | The palette in the lower right corner of the map |
+| Undo or redo a change to the map | `Ctrl+Z`, `Ctrl+Shift+Z` |
 | Fold what grew from a card | The knob on its right edge, or `Space` |
 | Delete a card | `Del`, or the dots on its corner |
 | Save the map as a picture | `Ctrl+Shift+E` |
@@ -93,9 +104,20 @@ A chat is one long line, and long lines are hard to hold in your head. On the ma
 
 - An answer with several headings opens into one card per heading. Ask about one of them, and only that card is sent to the model, not the whole answer. Small models do much better with less to look at.
 - Every branch has its own memory: a question sees the cards it grew from, never the branches beside it. So you can follow a side thought and come back.
-- Drag a card and what grew from it comes along. The place is remembered; *Tidy up the map* in the dots menu puts everything back.
 - **Read** shows the same path as an ordinary chat, from top to bottom.
 - Try again on an answer that others grew from makes a second card beside it and keeps the first.
+
+![A map with its own name, colours, a note and connections, with sample answers](docs/arranged-light.png)
+
+**Make it yours.** Everything is saved with the chat.
+
+- **Shapes.** *Columns* reads best, *Tree* shows what came from what, *Both sides* spreads around the first card. Each shape remembers where you put the cards in it.
+- **Colours.** Six, made for both themes. A colour runs down the whole branch unless you say otherwise. *One per branch* colours the map by itself.
+- **Notes** are your own words. Ask from a note, and the model reads it. That is a quick way to give it a fact it doesn't know.
+- **Connections are more than lines.** A question from a card also gives the model every card it is connected with, so an idea on one branch can use what another branch found out.
+- **Tidy up**, behind the palette, puts the cards back in their places and keeps names, sizes, colours and notes.
+
+What you choose for shape, colours and background becomes the start for new maps.
 
 **Explore** (the **Answer** button in the message box) is made for the map: the model plans the subject first, then writes it as short cards, one after another. With several models chosen, each writes some of the cards.
 
@@ -238,7 +260,10 @@ Layout:
 plevel/
   main_window.py   the window and all app logic
   tree.py          a chat as cards: what continues, what branches off, where each card stands
-  map_view.py      the canvas: cards, stems, camera
+  arrangement.py   what you changed on a map: places, sizes, names, colours, notes, connections, undo
+  map_view.py      the canvas: camera, dragging, layout on the screen
+  map_cards.py     what is drawn on it: cards, notes, stems, connections, the name
+  map_tools.py     the colour picker, the shape panel, writing on the map
   chat_view.py     reading view: messages, code cards, welcome page
   mark.py, art.py  the logo and the plant, drawn in code; tools/make_art.py makes every picture from them
   scenes.py        the line drawings while you wait

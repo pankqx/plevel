@@ -26,8 +26,10 @@ For visual changes, render a screenshot with `widget.grab().save(...)` under the
 |---|---|
 | `__main__.py` | Entry point: loads fonts, applies the stylesheet, opens the window. |
 | `main_window.py` | `MainWindow`: sidebar, header, chat page, settings panel, menu, and all app logic (send, regenerate, stop, projects, attachments, export). `rows` is the whole tree of messages, `messages` the path that ends at `at`; `_follow()` changes it, `_history()` is what the model gets. Workers: `PrepareWorker`, `IndexWorker`. |
-| `tree.py` | `build(rows, live)` turns messages into `Node`s, `arrange()` gives each card its place. No Qt. |
-| `map_view.py` | `MapView` (camera, picking, dragging, folding), `Card`, `Stem`. `show_tree()` is the only way in; it moves what is there instead of rebuilding. |
+| `tree.py` | `build(rows, live)` turns messages into `Node`s, `arrange(roots, folded, shape)` gives each card its place in columns, a tree or both sides. No Qt. |
+| `arrangement.py` | `Arrangement`: everything a person changed on a map (folded, moved per shape, names, inks, sizes, notes, links), with undo. Saved in `chats.layout`. `paint_all()` puts it on the nodes. No Qt. |
+| `map_view.py` | `MapView` (camera, picking, dragging, resizing, colouring, notes, links). `show_tree()` is the only way in; it moves what is there instead of rebuilding. After a change to `state` call `relayout()`. |
+| `map_cards.py`, `map_tools.py` | `Card`, `Stem`, `Link`, `MapName`; `Swatches`, `LookPanel`, `Editor` (writing on the map itself). |
 | `mark.py`, `art.py`, `scenes.py` | The logo, the plant on the welcome page, the drawings while you wait. All painted, on a 100 x 100 grid. After a change run `tools/make_art.py`. |
 | `progress.py`, `work_view.py` | `Pace` learns each model's speed, `Progress` turns expected work into a percentage; the worker calls `expect/start/word/finish`, the window reads `percent()`. |
 | `system.py` | Everything that differs between Linux, Windows, snap and packaged builds: folders, settings, `run()`, `find_program()`, `run_python()`. Put new differences here, nowhere else. |
@@ -56,6 +58,8 @@ For visual changes, render a screenshot with `widget.grab().save(...)` under the
 - UI is native Qt widgets, not a web view (avoids Chromium sandbox issues on Ubuntu 24.04). Do not add QtWebEngine.
 - Call `ChatView.sync(...)` to update the conversation; do not poke message widgets directly.
 - A message has a `parent`; 0 starts a new stem. Never assume that messages are one line. Deleting a message deletes what grew from it.
+- Before a change to the map call `state.remember()`, after it emit `arranged`. Otherwise Ctrl+Z skips it or it is not saved.
+- Notes and connected cards reach the model through `_history()`, inside the *previous assistant* message. Never put them into the user's text: search words are made from that, and they would leave the machine.
 - New work of more than a second needs `progress.expect(...)` before it and `finish(...)` after it, or the percentage stands still.
 - Colours have one job each (see DESIGN.md): `LIVE` red only while a model works.
 - The version is in `plevel/__init__.py` and `snap/snapcraft.yaml`; a test compares them. The Microsoft Store refuses 0.x.

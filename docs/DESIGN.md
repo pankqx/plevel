@@ -30,7 +30,8 @@ goes deep, and branches. That is also what happens when you follow a question. S
 
 1. **Give every colour one job.** Green-on-bone (or bone-on-green) buttons: press this. **Red: a model is working right now**, and nothing
    else, so you see it from across the room. Mint: where you are and where a link leads. Ochre: something needs you.
-   Orange, blue, yellow and pink are CPU, GPU, RAM and VRAM, everywhere.
+   Orange, blue, yellow and pink are CPU, GPU, RAM and VRAM, everywhere. The six **card inks** (leaf, honey, sky, clay,
+   plum, slate) mean whatever you want them to mean, so the app never uses them for anything itself. Red is not one of them.
 2. **Tint your greys.** No grey here is neutral; each leans green. Pure `#808080` looks unfinished beside real colour.
 3. **Dark mode is a second palette, not an inversion.** The sidebar is darker than the page in both themes, and
    accents get lighter on dark so they don't sink.
@@ -44,6 +45,11 @@ goes deep, and branches. That is also what happens when you follow a question. S
   again in letters you can read. Far: headlines only. Shrinking a page of text gives you grey stripes.
 - **The camera frames, you steer.** A new card brings itself into view; as soon as you pan or zoom, the camera is yours until your next question.
 - **Place follows meaning.** Down is "and then", right is "about this". Nothing overlaps (`arrange()` is tested for it), and a dragged card takes its branch along.
+- **Yours beats the app's.** What somebody moved, sized, named or coloured stays, and the app arranges the rest around it. A note steps aside for a new
+  card, unless it was laid there on purpose. Every change can be taken back.
+- **A branch has weight.** While you drag, the card is under your hand, and what grew from it follows a little later, the further away the later. The timer
+  runs only until the last card has arrived.
+- **Tools appear where they work.** A card shows its colours, its size grip and its menu only when you point at it. One panel holds what belongs to the whole map.
 - **Show the work where it will be.** While a map is written, the cards that are still to come already stand there, dashed. Waiting is shorter when you can see its end.
 
 ## Type and spacing
