@@ -1,10 +1,13 @@
 """Design tokens, bundled fonts and the Qt stylesheet.
 
-Two looks, light and dark, plus "system", which follows the desktop. The mood is a
-spirit level: cool paper or deep slate, one cobalt for actions, yellow-green only for
-the level mark, and four solid colours that always mean the same thing:
+Two looks, light and dark, plus "system", which follows the desktop. The mood is a screen-printed
+plant poster: deep forest green or pale lichen, ink the colour of leaves, and one red. Every colour
+has one job:
 
-  CPU coral   GPU teal   memory yellow   VRAM magenta
+  ACCENT  you can press this      LIVE (red)  a model is at work right now, and nothing else
+  LINK    leads somewhere         DANGER (ochre)  something needs your attention
+
+  CPU orange   GPU blue   memory yellow   VRAM pink
 
 Call `apply()` to switch. Colours are module globals that change when the theme does,
 so always read them as `theme.X` at the moment you use them; never copy them at import.
@@ -21,39 +24,39 @@ ASSETS = Path(__file__).resolve().parent / "assets"
 
 PALETTES: dict[str, dict[str, str]] = {
     "light": dict(
-        BG="#FFFFFF", SURFACE="#EDF2F7", SURFACE2="#F4F7FA", SURFACE3="#DBE5EE", BORDER="#D3DEE8",
-        TEXT="#14212E", MUTED="#536678", SUBTLE="#8090A0",
-        ACCENT="#2456E6", ACCENT_HOVER="#1A44C2", ACCENT_SOFT="#E2EAFF", ON_ACCENT="#FFFFFF", LINK="#1F4FD8",
-        VIAL="#DDF046", VIAL_EDGE="#6E7F0A",
-        DANGER="#C4283A", DANGER_SOFT="#FCE8EA", GREEN="#127A4B", AMBER="#8F5B00",
-        CODE_BG="#F2F6FA", INLINE_CODE_BG="#E8EEF5", INLINE_CODE_FG="#1C3FA8",
-        CPU="#F0512D", GPU="#0A93A8", RAM="#E5A50A", VRAM="#C0308B",
-        CPU_SOFT="#FDE6E0", GPU_SOFT="#DDF1F4", RAM_SOFT="#FBF0D3", VRAM_SOFT="#F7E1EF",
-        SYN_KEYWORD="#A3217A", SYN_NAME="#1F4FD8", SYN_STRING="#127A4B", SYN_NUMBER="#B83A18",
-        SYN_COMMENT="#586A7A", SYN_BUILTIN="#0B7385"),
+        BG="#E9EFEA", SURFACE="#DBE5DD", SURFACE2="#F8FBF8", SURFACE3="#C6D5CA", BORDER="#B9CABF",
+        TEXT="#0A2E26", MUTED="#3F5F55", SUBTLE="#7E988D",
+        ACCENT="#0A4A3B", ACCENT_HOVER="#06382D", ACCENT_SOFT="#C9E4D8", ON_ACCENT="#F3F8F4", LINK="#0A6650",
+        LIVE="#C01F2C", LIVE_SOFT="#F0D9D8",
+        DANGER="#7A4300", DANGER_SOFT="#F5E4C6", GREEN="#12704A", AMBER="#8F5B00",
+        CODE_BG="#DFE8E1", INLINE_CODE_BG="#D5E2D9", INLINE_CODE_FG="#0A4A3B",
+        CPU="#EE7A4B", GPU="#4F9FE0", RAM="#DDAA2A", VRAM="#D27BBE",
+        CPU_SOFT="#F6E0D4", GPU_SOFT="#D5E6F3", RAM_SOFT="#F2E7C6", VRAM_SOFT="#EFDDEB",
+        SYN_KEYWORD="#A3182B", SYN_NAME="#0B5785", SYN_STRING="#3B6300", SYN_NUMBER="#7F4300",
+        SYN_COMMENT="#4F6C61", SYN_BUILTIN="#0A6650"),
     "dark": dict(
-        BG="#1A2734", SURFACE="#131E29", SURFACE2="#213140", SURFACE3="#2C3F51", BORDER="#31465A",
-        TEXT="#EFF5FA", MUTED="#A6B8C8", SUBTLE="#74899C",
-        ACCENT="#3A67F0", ACCENT_HOVER="#3058DA", ACCENT_SOFT="#25406F", ON_ACCENT="#FFFFFF", LINK="#93B4FF",
-        VIAL="#DDF046", VIAL_EDGE="#8FA01E",
-        DANGER="#FF8A93", DANGER_SOFT="#49303C", GREEN="#5FD39B", AMBER="#F2C04C",
-        CODE_BG="#131E29", INLINE_CODE_BG="#2A3C4E", INLINE_CODE_FG="#B9CDFF",
-        CPU="#F2643F", GPU="#17A3B8", RAM="#CC9610", VRAM="#C94A9C",
-        CPU_SOFT="#46343A", GPU_SOFT="#1F414F", RAM_SOFT="#403D33", VRAM_SOFT="#40314A",
-        SYN_KEYWORD="#F29BD0", SYN_NAME="#93B4FF", SYN_STRING="#86DDB0", SYN_NUMBER="#FFA98F",
-        SYN_COMMENT="#8CA0B2", SYN_BUILTIN="#6FD3E2"),
+        BG="#07342A", SURFACE="#052820", SURFACE2="#0D4236", SURFACE3="#195747", BORDER="#215F4F",
+        TEXT="#E8EFE9", MUTED="#A9CABD", SUBTLE="#6E9788",
+        ACCENT="#DFE5DF", ACCENT_HOVER="#FFFFFF", ACCENT_SOFT="#17594A", ON_ACCENT="#06382D", LINK="#7FD8BC",
+        LIVE="#E23B47", LIVE_SOFT="#4A2B2C",
+        DANGER="#F4BC66", DANGER_SOFT="#3F3D22", GREEN="#7FD8BC", AMBER="#F2C04C",
+        CODE_BG="#052820", INLINE_CODE_BG="#155043", INLINE_CODE_FG="#BFF0DE",
+        CPU="#F08253", GPU="#6DB4F0", RAM="#E8BF4C", VRAM="#DB8DCB",
+        CPU_SOFT="#33443A", GPU_SOFT="#134A54", RAM_SOFT="#2F4C32", VRAM_SOFT="#30454B",
+        SYN_KEYWORD="#FF9C97", SYN_NAME="#8FD4F2", SYN_STRING="#BCE68C", SYN_NUMBER="#F4C46C",
+        SYN_COMMENT="#86AC9D", SYN_BUILTIN="#7FD8BC"),
 }
 
 # text colour that stays readable on each solid stat colour
-INK = "#101A24"
-ON_STAT = {"CPU": INK, "GPU": INK, "RAM": INK, "VRAM": "#FFFFFF"}
+INK = "#062A21"
+ON_STAT = {"CPU": INK, "GPU": INK, "RAM": INK, "VRAM": INK}
 
 MODES = ("system", "light", "dark")
 MODE = "system"      # what the user picked
 NAME = "light"       # what is on screen: "light" or "dark"
 
 BG = SURFACE = SURFACE2 = SURFACE3 = BORDER = TEXT = MUTED = SUBTLE = ""
-ACCENT = ACCENT_HOVER = ACCENT_SOFT = ON_ACCENT = LINK = VIAL = VIAL_EDGE = ""
+ACCENT = ACCENT_HOVER = ACCENT_SOFT = ON_ACCENT = LINK = LIVE = LIVE_SOFT = ""
 DANGER = DANGER_SOFT = GREEN = AMBER = CODE_BG = INLINE_CODE_BG = INLINE_CODE_FG = ""
 
 # Corners get rounder as things get bigger, so nesting looks right.
@@ -160,7 +163,7 @@ QLabel#muted {{ color: {MUTED}; font-size: 13px; }}
 QLabel#tiny {{ color: {MUTED}; font-size: 12px; }}
 QLabel#title {{ font-weight: 600; font-size: 15px; }}
 QLabel#brand {{ font-family: {DISPLAY_CSS}; font-weight: 700; font-size: 19px; }}
-QLabel#display {{ font-family: {DISPLAY_CSS}; font-weight: 700; font-size: 32px; }}
+QLabel#display {{ font-family: {DISPLAY_CSS}; font-weight: 700; font-size: 38px; }}
 QLabel#verdict {{ font-family: {DISPLAY_CSS}; font-weight: 700; font-size: 26px; }}
 QLabel#section {{ color: {TEXT}; font-size: 14px; font-weight: 600; }}
 QLabel#lang {{ color: {MUTED}; font-size: 12px; font-weight: 500; }}
@@ -259,6 +262,9 @@ QFrame#codecard {{ background-color: {CODE_BG}; border: none; border-radius: {R_
 QFrame#userBubble QFrame#codecard {{ background-color: {BG}; border-radius: {R_MD}px; }}
 QFrame#doccard {{ background-color: {BG}; border: 1px solid {BORDER}; border-radius: {R_LG}px; }}
 QFrame#filecard {{ background-color: {SURFACE}; border: none; border-radius: {R_LG}px; }}
+QFrame#cardtools {{ background-color: {SURFACE}; border: 1px solid {BORDER}; border-radius: {R_MD + 3}px; }}
+QLabel#errorbar {{ background-color: {DANGER_SOFT}; color: {DANGER}; border-radius: {R_MD}px; padding: 9px 13px; }}
+QSplitter::handle {{ background-color: {BORDER}; }}
 QFrame#chip {{ background-color: {SURFACE}; border: none; border-radius: {R_MD}px; }}
 QFrame#errorcard {{ background-color: {DANGER_SOFT}; border: none; border-radius: {R_LG}px; }}
 QFrame#errorcard QLabel {{ color: {DANGER}; }}

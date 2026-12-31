@@ -12,7 +12,7 @@ import math
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontMetricsF, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy,
@@ -20,10 +20,13 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons, motion, theme
+from .art import Plant
 from .controls import ElidedLabel, IconButton, mix
-from .gauges import Vial
 from .job_view import FileCard, StepList
+from .progress import Progress
 from .render import highlight_html, md_to_html, split_segments, suggest_filename
+from .system import home
+from .work_view import WorkView
 
 
 def caret_html() -> str:
@@ -146,7 +149,7 @@ class _CardBase(QFrame):
 
     def _save(self):
         name = suggest_filename(self.lang, self.user_text)
-        path, _ = QFileDialog.getSaveFileName(self, "Save file", str(Path.home() / name))
+        path, _ = QFileDialog.getSaveFileName(self, "Save file", str(home() / name))
         if path:
             Path(path).write_text(self.raw, encoding="utf-8")
 
@@ -311,29 +314,6 @@ class UserMessage(QWidget):
         self.bubble.setFixedWidth(max(w, 60))
 
 
-class Waiting(QWidget):
-    """Shown until the first word arrives: the level, with its bubble looking for centre."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 4, 0, 4)
-        lay.setSpacing(12)
-        self.vial = Vial(20)
-        self.label = QLabel("Thinking")
-        self.label.setObjectName("muted")
-        lay.addWidget(self.vial)
-        lay.addWidget(self.label)
-        lay.addStretch(1)
-
-    def setVisible(self, on: bool):
-        if on:
-            self.vial.busy()
-        else:
-            self.vial.settle()
-        super().setVisible(on)
-
-
 class AssistantMessage(QWidget):
     regenerate_requested = Signal()
     save_requested = Signal(str, str)       # format, text
@@ -344,10 +324,10 @@ class AssistantMessage(QWidget):
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(8)
+        self.work = WorkView()
+        col.addWidget(self.work)
         self.steps = StepList()
         col.addWidget(self.steps)
-        self.waiting = Waiting()
-        col.addWidget(self.waiting)
         self.view = SegmentView(user_text=user_text, base_px=base_px)
         col.addWidget(self.view)
         self.sources = AutoBrowser(0, theme.document_css(13))
@@ -374,7 +354,7 @@ class AssistantMessage(QWidget):
         al.addWidget(self.name)
         col.addWidget(self.actions)
         self.actions.setVisible(False)
-        self.waiting.setVisible(False)
+        self.work.hide()
 
     def _save_menu(self):
         menu = QMenu(self)
@@ -403,9 +383,12 @@ class AssistantMessage(QWidget):
     def set_text(self, text: str, streaming: bool):
         self.raw = text
         self.view.update_text(text, caret=streaming)
-        wait = streaming and not text.strip() and not self.steps.steps
-        if wait != self.waiting.isVisibleTo(self):
-            self.waiting.setVisible(wait)
+        if streaming:
+            self.work.show()
+            self.work.show_work(self.steps.steps, text.strip())
+        elif self.work.progress is not None:
+            self.work.end()
+            self.work.hide()
         self.actions.setVisible(not streaming and bool(text.strip()))
 
     def set_regen_visible(self, visible: bool):
@@ -426,14 +409,14 @@ class ErrorCard(QFrame):
 
 # -------------------------------------------------------------- welcome
 class StarterRow(QAbstractButton):
-    """One way to begin: a coloured icon, what it does, and a line that lights up on hover."""
+    """One way to begin: a line drawing, what it does, and an arrow that appears on hover."""
 
-    def __init__(self, title: str, subtitle: str, icon: str, colour: str, parent=None):
+    def __init__(self, title: str, subtitle: str, icon: str, parent=None):
         super().__init__(parent)
-        self.title, self.subtitle, self.icon_name, self.colour = title, subtitle, icon, colour
+        self.title, self.subtitle, self.icon_name = title, subtitle, icon
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
-        self.setFixedHeight(64)
+        self.setFixedHeight(58)
         self.setAccessibleName(f"{title}. {subtitle}")
         self.hover = motion.Glide(self, 0.0, motion.FAST)
 
@@ -448,31 +431,28 @@ class StarterRow(QAbstractButton):
         p.setRenderHint(QPainter.Antialiasing)
         k = self.hover.value
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        p.setPen(QPen(QColor(theme.ACCENT), 1.5) if self.hasFocus() else Qt.NoPen)
-        p.setBrush(mix(theme.BG, theme.SURFACE, 1.0 if self.isDown() else k))
+        p.setPen(QPen(QColor(theme.LINK), 1.5) if self.hasFocus() else Qt.NoPen)
+        p.setBrush(mix(theme.BG, theme.SURFACE2, 1.0 if self.isDown() else k))
         p.drawRoundedRect(r, theme.R_LG, theme.R_LG)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(theme.stat(self.colour)))
-        p.drawRoundedRect(QRectF(12, 12, 40, 40), 10, 10)
-        icons.paint(p, self.icon_name, 22, 22, 20, theme.ON_STAT[self.colour.upper()])
+        icons.paint(p, self.icon_name, 14, 17, 24, theme.LINK)
         p.setPen(QColor(theme.TEXT))
         p.setFont(theme.font(15, 600))
-        p.drawText(QRectF(68, 11, self.width() - 110, 22), Qt.AlignLeft | Qt.AlignVCenter, self.title)
+        p.drawText(QRectF(56, 8, self.width() - 96, 22), Qt.AlignLeft | Qt.AlignVCenter, self.title)
         p.setPen(QColor(theme.MUTED))
         p.setFont(theme.font(13))
-        p.drawText(QRectF(68, 32, self.width() - 110, 20), Qt.AlignLeft | Qt.AlignVCenter, self.subtitle)
+        p.drawText(QRectF(56, 29, self.width() - 96, 20), Qt.AlignLeft | Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(self.subtitle, Qt.ElideRight, self.width() - 96))
         if k > 0:
             p.setOpacity(k)
-            icons.paint(p, "chevron-right", self.width() - 38 + 4 * k, 23, 18, theme.MUTED)
+            icons.paint(p, "chevron-right", self.width() - 36 + 4 * k, 20, 18, theme.MUTED)
 
 
 SUGGESTIONS = [
-    ("Read a document", "Summarise a PDF or ask it questions", "book-open", "gpu", "", "file"),
-    ("Write a Word document", "Say what it is about, get a finished .docx", "file-text", "ram",
-     "Write a short document about ", "word"),
-    ("Make a presentation", "An outline becomes real slides, with speaker notes", "presentation", "vram",
-     "Make a presentation about ", "slides"),
-    ("Fix or write code", "Paste an error, or describe the function you need", "code-xml", "cpu",
+    ("Explore a topic", "Get a map of short cards instead of one long answer", "sprout", "", "map"),
+    ("Read a document", "Summarise a PDF or ask it questions", "book-open", "", "file"),
+    ("Write a Word document", "Say what it is about, get a finished .docx", "file-text", "Write a short document about ", "word"),
+    ("Make a presentation", "Real slides with speaker notes", "presentation", "Make a presentation about ", "slides"),
+    ("Fix or write code", "Paste an error, or describe the function you need", "code-xml",
      "Explain this error and how to fix it:\n\n", "chat"),
 ]
 
@@ -483,57 +463,63 @@ class WelcomePage(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setMouseTracking(True)
         row = QHBoxLayout(self)
-        row.setContentsMargins(30, 0, 30, 0)
+        row.setContentsMargins(48, 0, 24, 0)
+        row.setSpacing(10)
         row.addStretch(1)
         column = QWidget()
-        column.setMaximumWidth(560)
+        column.setMaximumWidth(500)
         row.addWidget(column, 100)
+        self.plant = Plant()
+        self.plant.setMaximumWidth(560)
+        row.addWidget(self.plant, 104)
         row.addStretch(1)
         lay = QVBoxLayout(column)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        lay.addStretch(2)
-        self.vial = Vial(38)
-        # everything lines up with the icons, which sit 12 px inside their rows
-        mark = QHBoxLayout()
-        mark.setContentsMargins(12, 0, 0, 0)
-        mark.addWidget(self.vial)
-        mark.addStretch(1)
-        lay.addLayout(mark)
-        lay.addSpacing(22)
-        title = QLabel("What are we working on?")
+        lay.addStretch(3)
+        title = QLabel("What do you want to\nget to the root of?")
         title.setObjectName("display")
-        title.setContentsMargins(12, 0, 0, 0)
+        title.setContentsMargins(14, 0, 0, 0)
         lay.addWidget(title)
-        lay.addSpacing(6)
-        tag = QLabel("Everything stays on this laptop unless you switch Web on.")
+        lay.addSpacing(8)
+        tag = QLabel("Everything stays on this computer unless you switch Web on.")
         tag.setObjectName("muted")
         tag.setStyleSheet("font-size: 15px;")
-        tag.setContentsMargins(12, 0, 0, 0)
+        tag.setWordWrap(True)
+        tag.setContentsMargins(14, 0, 0, 0)
         lay.addWidget(tag)
-        lay.addSpacing(24)
-        for name, sub, icon, colour, prompt, kind in SUGGESTIONS:
-            r = StarterRow(name, sub, icon, colour)
+        lay.addSpacing(20)
+        for name, sub, icon, prompt, kind in SUGGESTIONS:
+            r = StarterRow(name, sub, icon)
             r.clicked.connect(lambda _=False, t=prompt, k=kind: self.prompt_chosen.emit(t, k))
             lay.addWidget(r)
-        lay.addSpacing(12)
+        lay.addSpacing(8)
         td = IconButton("flask-conical", "Eight graded tasks that show what each model can do",
                         "Test what this model can do", size=32)
         td.clicked.connect(self.testdrive_requested)
-        lay.addWidget(td)
-        lay.addSpacing(10)
+        lay.addWidget(td, 0, Qt.AlignLeft)
+        lay.addSpacing(6)
         self.note = QLabel("")
         self.note.setObjectName("error")
-        self.note.setContentsMargins(12, 0, 0, 0)
+        self.note.setContentsMargins(14, 0, 0, 0)
         self.note.setWordWrap(True)
         self.note.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.note)
         lay.addStretch(3)
 
+    def mouseMoveEvent(self, e):
+        self.plant.look_at(e.position() - QPointF(self.plant.pos()))
+        super().mouseMoveEvent(e)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.plant.setVisible(self.width() >= 820)
+
     def showEvent(self, e):
         super().showEvent(e)
-        QTimer.singleShot(0, self.vial.tip)
+        QTimer.singleShot(0, self.plant.play)
 
     def set_error(self, text: str):
         self.note.setText(text or "")
@@ -541,10 +527,8 @@ class WelcomePage(QWidget):
 
 # ------------------------------------------------------------- chat view
 class ChatView(QWidget):
-    prompt_chosen = Signal(str, str)        # text, what kind of answer ("chat", "word", "slides", "file")
     regenerate_requested = Signal()
     save_requested = Signal(str, str)
-    testdrive_requested = Signal()
 
     def __init__(self, base_px: int = 15, parent=None):
         super().__init__(parent)
@@ -557,12 +541,13 @@ class ChatView(QWidget):
         self._error: str | None = None
         self._extras: dict[int, dict] = {}
         self._steps: list[dict] = []
+        self.progress = Progress()              # of the answer being made; the window sets it
 
         self.stack = QStackedLayout(self)
-        self.welcome = WelcomePage()
-        self.welcome.prompt_chosen.connect(self.prompt_chosen)
-        self.welcome.testdrive_requested.connect(self.testdrive_requested)
-        self.stack.addWidget(self.welcome)
+        self.nothing = QLabel("Your next question starts a new stem.")
+        self.nothing.setObjectName("muted")
+        self.nothing.setAlignment(Qt.AlignCenter)
+        self.stack.addWidget(self.nothing)
 
         self.scroll = motion.SmoothScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -692,6 +677,7 @@ class ChatView(QWidget):
         if streaming is not None:
             if self.stream is None:
                 self.stream = self._make_answer(model, self._last_user_text(messages, len(messages)))
+                self.stream.work.begin(self.progress)
                 if animate:
                     motion.fade_in(self.stream)
             self.col_lay.insertWidget(len(self.items), self.stream)
@@ -718,9 +704,28 @@ class ChatView(QWidget):
             if role == "assistant":
                 w.set_regen_visible(idx == last_assistant and idx == len(self.items) - 1)
 
-        self.welcome.set_error(error or "")
         empty = not self.items and self.stream is None
-        self.stack.setCurrentWidget(self.welcome if empty else self.scroll)
+        self.stack.setCurrentWidget(self.nothing if empty else self.scroll)
+
+    def show_message(self, index: int, heading: str = ""):
+        """Scroll to one message, or to a heading inside it."""
+        if not 0 <= index < len(self.items):
+            return
+        self._stick = False
+
+        def go():
+            w = self.items[index][2] if index < len(self.items) else None
+            if w is None:
+                return
+            y = w.mapTo(self.scroll.widget(), w.rect().topLeft()).y()
+            if heading:
+                for part in w.view.widgets:
+                    found = part.document().find(heading) if isinstance(part, AutoBrowser) else None
+                    if found and not found.isNull():
+                        y = part.mapTo(self.scroll.widget(), part.cursorRect(found).topLeft()).y()
+                        break
+            self.scroll.verticalScrollBar().setValue(max(0, y - 18))
+        QTimer.singleShot(0, go)
 
     def code_blocks(self) -> list[str]:
         out: list[str] = []

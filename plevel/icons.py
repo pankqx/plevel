@@ -13,7 +13,7 @@ from . import theme
 
 @lru_cache(maxsize=256)
 def pixmap(name: str, colour: str, size: int = 18, dpr: float = 1.0) -> QPixmap:
-    svg = (theme.ASSETS / "icons" / f"{name}.svg").read_text().replace("currentColor", colour)
+    svg = (theme.ASSETS / "icons" / f"{name}.svg").read_text(encoding="utf-8").replace("currentColor", colour)
     px = QPixmap(round(size * dpr), round(size * dpr))
     px.fill(Qt.transparent)
     p = QPainter(px)

@@ -161,7 +161,15 @@ def check_making_files(app, win):
     f = Path(win.extras[1]["file"]["path"])
     assert f.exists() and f.suffix == ".docx" and f.parent.name == "Plevel"
     card = win.chat.items[1][2].file_card
-    assert card.isVisibleTo(win) and card.name.text() == f.name
+    assert card.name.text() == f.name
+    on_map = win.map.cards[win.map.selected]            # on the map it is one click on the card
+    opened = []
+    win.map.open_file = opened.append
+    spot = win.map.mapFromScene(on_map.mapToScene(on_map.file_box().center()))
+    QTest.mouseClick(win.map.viewport(), Qt.LeftButton, pos=spot)
+    assert opened == [f], opened
+    win.set_view("thread")
+    assert card.isVisibleTo(win)
     assert win.make == "chat", "one document, then back to normal answers"
     ask(app, win, "thanks", 4)
     assert "file" not in win.extras[3]

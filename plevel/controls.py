@@ -132,6 +132,7 @@ class Segmented(QWidget):
         super().__init__(parent)
         self.options = options
         self.index = 0
+        self.compact = False                # icons without their words
         self.setFixedHeight(38)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
@@ -173,9 +174,10 @@ class Segmented(QWidget):
         f = theme.font(13, 500)
         p.setFont(f)
         for i, (_, label, icon) in enumerate(self.options):
+            label = "" if self.compact else label
             ink = theme.TEXT if i == self.index else theme.MUTED
             tw = p.fontMetrics().horizontalAdvance(label)
-            pad = 21 if icon else 0
+            pad = 0 if not icon else 21 if label else 16
             x = i * w + (w - tw - pad) / 2
             if icon:
                 icons.paint(p, icon, x, 11, 16, ink)

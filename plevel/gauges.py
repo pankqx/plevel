@@ -1,4 +1,4 @@
-"""Hand-painted instruments: the level mark, liquid tiles, meters and graphs.
+"""Hand-painted instruments: liquid tiles, meters and graphs.
 
 Each one eases to a new reading with `motion.Glide` and then goes still.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -24,76 +24,6 @@ def _painter(w: QWidget) -> QPainter:
 
 def _elide(p: QPainter, text: str, width: float) -> str:
     return QFontMetricsF(p.font()).elidedText(text, Qt.ElideRight, width)
-
-
-# ------------------------------------------------------------- level mark
-class Vial(QWidget):
-    """Plevel's mark: the glass tube of a spirit level.
-
-    `busy()` lets the bubble drift from side to side while the model thinks; `settle()`
-    brings it to rest between the lines."""
-
-    def __init__(self, height: int = 22, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(round(height * 2.3), height)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._busy = False
-        self._phase = QVariantAnimation(self)
-        self._phase.setStartValue(0.0)
-        self._phase.setEndValue(2 * math.pi)
-        self._phase.setDuration(1900)
-        self._phase.setLoopCount(-1)
-        self._phase.valueChanged.connect(self._drift)
-        self._rest = motion.Glide(self, 0.0, 1100, QEasingCurve.OutElastic)
-
-    def _drift(self, a):
-        self._rest.value = self._rest.target = math.sin(a) * 0.82
-        self.update()
-
-    def busy(self):
-        self._busy = True
-        if self.isVisible() and not motion.reduced():
-            self._phase.start()
-
-    def settle(self):
-        self._busy = False
-        self._phase.stop()
-        self._rest.to(0.0)
-
-    def tip(self):
-        """Knock the level once, so the bubble swings back to the middle."""
-        if motion.reduced():
-            return
-        self._rest.value = self._rest.target = -0.95
-        self._rest.to(0.0)
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        if self._busy:
-            self.busy()
-
-    def hideEvent(self, e):
-        self._phase.stop()
-        super().hideEvent(e)
-
-    def paintEvent(self, _):
-        p = _painter(self)
-        w, h = self.width(), self.height()
-        r = QRectF(0, 0, w, h)
-        tube = QPainterPath()
-        tube.addRoundedRect(r, h / 2, h / 2)
-        p.fillPath(tube, QColor(theme.VIAL))
-        bubble_w, bubble_h = h * 0.74, h * 0.5
-        x = w / 2 + self._rest.value * (w / 2 - bubble_w / 2 - h * 0.16)
-        bubble = QRectF(x - bubble_w / 2, h * 0.22, bubble_w, bubble_h)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#FFFFFF"))
-        p.drawRoundedRect(bubble, bubble_h / 2, bubble_h / 2)
-        # the two lines the bubble should sit between
-        gap = bubble_w / 2 + h * 0.16
-        p.setPen(QPen(QColor(theme.VIAL_EDGE), max(1.5, h * 0.08)))
-        for sx in (-gap, gap):
-            p.drawLine(QPointF(w / 2 + sx, h * 0.0), QPointF(w / 2 + sx, h))
 
 
 # ---------------------------------------------------------- sidebar meter

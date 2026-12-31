@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from . import icons, motion, theme
 from .controls import ElidedLabel, IconButton, mix
+from .system import short_path
 
 STEP_ICON = {"web": "globe", "read": "book-open", "plan": "git-branch", "work": "pencil",
              "judge": "scale", "file": "file-down"}
@@ -227,10 +228,7 @@ class FileCard(QFrame):
         self.icon.setPixmap(icons.pixmap("presentation" if info.get("kind") == "slides" else "file-text",
                                          theme.LINK, 22, 2.0))
         self.name.setText(self.path.name)
-        try:
-            folder = "~/" + str(self.path.parent.relative_to(Path.home()))
-        except ValueError:
-            folder = str(self.path.parent)
+        folder = short_path(self.path.parent)
         self.where.setText(f"Saved in {folder}" if there else "This file was moved or deleted. Use Save as below to make it again.")
         self.open_btn.setVisible(there)
         self.folder_btn.setVisible(there)
