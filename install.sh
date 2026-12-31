@@ -19,12 +19,19 @@ echo "==> Creating virtual environment (.venv)"
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r requirements.txt
+cp requirements.txt .venv/installed.txt
 
 # Qt's xcb plugin needs this library on Ubuntu 22.04/24.04
 if ! ldconfig -p | grep -q libxcb-cursor; then
     echo
     echo "NOTE: Qt needs libxcb-cursor0. Install it with:"
     echo "      sudo apt install libxcb-cursor0"
+fi
+
+if ! command -v tesseract >/dev/null; then
+    echo
+    echo "OPTIONAL: to read scanned PDFs and photos of text, install:"
+    echo "      sudo apt install tesseract-ocr"
 fi
 
 echo "==> Adding Plevel to your application menu"
@@ -34,7 +41,7 @@ cat > "$HOME/.local/share/applications/plevel.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Plevel
-Comment=Chat with your local Ollama models
+Comment=Work with your local AI models
 Exec=$DIR/run.sh
 Icon=$HOME/.local/share/icons/plevel.svg
 Terminal=false
