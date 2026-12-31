@@ -1,28 +1,26 @@
 # Plevel
 
-A native Ubuntu desktop app for chatting with your local [Ollama](https://ollama.com) models, built for coding help. Everything runs on your own machine: no cloud, no accounts, works offline.
+A native Ubuntu desktop app for working with your local [Ollama](https://ollama.com) models: chat, read documents, write Word files and presentations, and let several models work on one question. Everything runs on your own machine, with no accounts. It works offline; web search is a switch that is off until you turn it on.
 
-![The performance page, with sample readings](docs/performance.png)
+![Three models working together, with sample answers and times](docs/team-dark.png)
 
-![A chat in the dark theme](docs/chat-dark.png)
+![Editing a model, with sample data](docs/models-light.png)
 
 ## Features
 
-- Model dropdown that reads your installed Ollama models, with `Ctrl+R` to refresh
-- Streaming replies (text appears as it is generated) and a **Stop** button
-- Markdown rendering with syntax-highlighted code blocks and a **Copy** button on each one
-- Saved chat history (SQLite), search across all chats, rename and delete
-- System prompt box with presets (coding assistant, code reviewer, debugger, Git helper, Python tutor)
-- Temperature and context-length sliders
-- **Attach file**: send source files with your message (up to 200 KB each)
-- **Project folder**: point Plevel at a code folder; for each question it picks the most relevant snippets and sends them to the model (see below)
-- **Performance page** with live CPU, GPU, RAM and VRAM graphs, temperatures, tokens per second and the apps using the most RAM
-- **Command palette** (`Ctrl+K`): jump to any chat, model or action
-- Light and dark themes
-- Regenerate the last answer, export a chat to Markdown, text zoom
-- Optional auto-titling of chats with the model (in the menu)
+- **Chats** that are saved, searchable, and easy to rename or delete (the three dots on a chat, the buttons beside its title, `F2`, `Del`)
+- **Read documents**: PDF, Word, PowerPoint, text, and scans or photos (with OCR). Ask questions, summarise, list key points with page numbers, or save the exact text
+- **Write files**: ask for a Word document or a presentation and get a real `.docx` or `.pptx`. Any answer can also be saved as Word, PowerPoint, PDF or Markdown
+- **Several models together**: *Compare* (all answer, the lead picks the best and fixes it) and *Team* (the lead splits the work, each model does a part, the lead checks and combines)
+- **Web switch**: search online and get answers with numbered, clickable sources
+- **Models page**: make your own version of a model, edit it, delete it, download new ones
+- Streaming answers, a **Stop** button that works at once, code cards with **Copy** and **Save**
+- Short, normal or detailed answers; presets and your own instructions; temperature and context length
+- **Project folder**: point Plevel at a code folder and it sends the relevant snippets with each question
+- **Performance page** with live CPU, GPU, RAM and VRAM graphs, temperatures and tokens per second
+- **Command palette** (`Ctrl+K`), light and dark themes, text zoom
 
-## Install (Ubuntu 22.04 / 24.04)
+## Install (Ubuntu 22.04 or newer)
 
 Ollama must already be installed with at least one model:
 
@@ -42,6 +40,10 @@ sudo apt install -y python3-venv libxcb-cursor0
 
 `install.sh` creates a `.venv`, installs the dependencies and adds **Plevel** to your application menu, so afterwards you can just search for it in Activities.
 
+To read scanned PDFs and photos of text as well: `sudo apt install tesseract-ocr`
+
+**Updating:** `git pull && ./run.sh`. The first start after an update installs anything new (needs internet once).
+
 ## Using it
 
 | Do this | How |
@@ -49,7 +51,12 @@ sudo apt install -y python3-venv libxcb-cursor0
 | New chat | `Ctrl+N` or the **New chat** button |
 | Send | `Enter` (`Shift+Enter` for a new line) |
 | Stop a reply | `Esc` or the **Stop** button |
-| Attach code | The paperclip or `Ctrl+O`, then send |
+| Rename or delete a chat | The three dots on the chat, the buttons beside its title, double-click, `F2`, `Del` |
+| Attach a file | The paperclip, `Ctrl+O`, or drop it on the window |
+| Search the web | The **Web** switch or `Ctrl+Shift+W` |
+| Make a Word file or slides | The **Answer** button in the message box |
+| Use several models | The **One model** button in the message box |
+| Make or edit a model | `Ctrl+M` |
 | Copy code | Click **Copy** above the code block |
 | Export chat | `Ctrl+E` |
 | Find a chat, model or action | `Ctrl+K` |
@@ -57,6 +64,49 @@ sudo apt install -y python3-venv libxcb-cursor0
 | Settings | `Ctrl+,` |
 | Try the last question again | `Ctrl+Shift+R` |
 | Text size | `Ctrl+=` / `Ctrl+-` |
+
+### Documents
+
+Attach a file and ask. It stays with the chat, so later questions can use it too.
+
+- **Short documents** are given to the model whole.
+- **Long ones, one fact** ("how long is the warranty?"): Plevel finds the passages that share words with your question and sends those, with their page numbers.
+- **Long ones, the whole thing** ("summarise this"): the model reads it part by part, takes notes, and answers from the notes. This is how a small model gets through a 100-page PDF. It is slower, and you can watch it work.
+- **Save its text** needs no model at all: it is the exact text of the file.
+
+Old `.doc`, `.ppt` and Excel files are not read; save them as `.docx`, `.pptx` or `.csv` first.
+
+### Word files and presentations
+
+Choose **Word** or **Slides** in the message box, say what it is about, and send. The model writes an outline, Plevel turns it into the file and saves it in `Documents/Plevel`. Slides come with speaker notes. Attach a document first to turn a PDF into slides.
+
+### Several models together
+
+| | What happens | Good for |
+|---|---|---|
+| **One model** | The chosen model answers | Most questions |
+| **Compare** | Every model answers the same question. The lead reads the answers without knowing who wrote them, picks the best, and corrects it if the others show a mistake | Facts, code, anything you want checked |
+| **Team** | The lead splits the request, each model does one part, the lead compares the parts and writes the final answer. For Word files and slides, every section gets its own author | Bigger requests with separate parts |
+
+*Choose who works together* (in the same menu) sets who takes part and who leads. Make your best all-round model the lead. Every step is kept with the answer under **How this was made**: open it to read what each model wrote.
+
+What to expect: the models take turns, because one at a time fits on a 4 GB graphics card, so it takes as long as all of them added together plus loading each one. Three small models are not one big model. Comparing catches slips and fills gaps; it can't add knowledge none of them has, and a small lead sometimes picks the wrong answer.
+
+### Internet
+
+Models can't go online by themselves, so Plevel does it for them. With **Web** on, it searches, opens the best few pages, and gives the useful passages to the model, which answers with numbered sources. Put an address in your question to have that page read instead.
+
+- It is **off at every start**, and nothing goes online while it is off.
+- What leaves the laptop: the search words, made only from what you typed, and normal page requests. Your files, documents and the model's answers are not sent.
+- No account or key is needed. The price of that is that search engines sometimes refuse for a while after many searches; Wikipedia is then used instead.
+- Pages behind a login, and pages that only work with JavaScript, can't be read.
+- Small models can still misread a page. Open the source for anything that matters.
+
+### Making a model your own
+
+On the **Models** page (`Ctrl+M`), choose **Make a new model**, pick the model it is built on, and write instructions: how it should answer, and what it should always know about you and your work. Add one example answer if you can; small models copy an example better than they follow a rule. It takes seconds and almost no disk space.
+
+This changes how a model *behaves*. It does not train it: the model gets no smarter and learns no new facts. Real training (fine-tuning) needs far more than a 4 GB graphics card. To work with knowledge a model doesn't have, attach a document, open a project folder or switch Web on.
 
 ### Project folder context
 
@@ -125,7 +175,10 @@ Light, dark, or following Ubuntu's own setting: choose in **Settings**, or press
 - **Slow replies**: check the performance page (or `ollama ps`) to see whether the model runs on GPU or CPU, and try the 1.5b model. Large project context makes the first token slower because the model must read all of it first.
 - **Out of memory**: lower the context length or switch to a smaller model.
 
-Chats are stored in `~/.local/share/plevel/chats.db`. Delete that file to wipe all history.
+- **"does not support" or "unknown field" errors**: update Ollama (`curl -fsSL https://ollama.com/install.sh | sh`). Making models needs version 0.5.5 or newer.
+- **A scanned PDF has no text**: `sudo apt install tesseract-ocr`, then attach it again.
+
+Chats and the text of attached documents are stored in `~/.local/share/plevel/chats.db`. Delete that file to wipe all history. The files Plevel makes are in `Documents/Plevel`.
 
 ## Development
 
@@ -136,6 +189,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_smoke.py      # headless U
 QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_monitor.py    # system monitor with a fake nvidia-smi
 QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_deep.py       # deep brain (fake llama-server)
 QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_ui.py         # themes, animation, performance page, shortcuts
+QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_documents.py  # PDF, Word, PowerPoint and scans, in and out
+QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_jobs.py       # compare, team, long documents, web (local fake site)
+QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_workflow.py   # the window, used like a person would
 ```
 
 Layout:
@@ -144,6 +200,14 @@ Layout:
 plevel/
   main_window.py   the window and all app logic
   chat_view.py     messages, code cards, welcome page
+  chat_list.py     the chats in the sidebar, with rename and delete
+  jobs.py          several models, long documents, web: every job of more than one step
+  job_view.py      steps, sources, file card, document chips
+  documents.py     PDF, Word, PowerPoint, pictures -> text
+  export.py        Markdown -> Word, PowerPoint, PDF
+  web.py           search and page reading; the only file that goes online
+  studio.py        the Models page and the team dialog
+  task.py          run one slow function off the UI thread
   perf_page.py     performance page and sidebar monitor
   gauges.py        painted instruments: level mark, tiles, graphs
   palette.py       Ctrl+K command palette
