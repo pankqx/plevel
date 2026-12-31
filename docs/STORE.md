@@ -18,12 +18,12 @@ You need: an Ubuntu One account, about half an hour. Free.
    If the name is taken, choose another one and change `name:` in `snap/snapcraft.yaml`.
 3. **Try the package first.** Unzip *plevel-snap* and:
    ```bash
-   sudo snap install --dangerous ./plevel_1.0.0_amd64.snap
+   sudo snap install --dangerous ./plevel_1.1.0_amd64.snap
    snap run plevel
    ```
 4. **Upload.** First where only testers find it, then for everybody:
    ```bash
-   snapcraft upload --release=edge plevel_1.0.0_amd64.snap
+   snapcraft upload --release=edge plevel_1.1.0_amd64.snap
    snapcraft release plevel 1 stable
    ```
 5. **The page.** On snapcraft.io, *Listing*: the banner is `packaging/store/snap-banner-1920x640.png`, the screenshots are in `docs/`. Text and icon come from the package.

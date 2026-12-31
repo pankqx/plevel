@@ -3,7 +3,7 @@
 name: plevel
 title: Plevel
 base: core24
-version: "1.0.0"        # the same as in plevel/__init__.py; a test checks it
+version: "1.1.0"        # the same as in plevel/__init__.py; a test checks it
 summary: Work with the AI models on your own computer
 description: |
   Plevel needs Ollama, a free program that runs AI models on your computer. Install it first:
