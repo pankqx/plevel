@@ -47,6 +47,15 @@ PALETTES: dict[str, dict[str, str]] = {
         SYN_COMMENT="#86AC9D", SYN_BUILTIN="#7FD8BC"),
 }
 
+# Colours somebody can give a card: (the card, the line that leads to it). None of them is the red
+# of LIVE, and all text colours stay readable on every one (tests/test_ui.py measures it).
+INKS: dict[str, dict[str, tuple[str, str]]] = {
+    "light": {"leaf": ("#C9E9D8", "#0A6650"), "honey": ("#FBEBBD", "#946300"), "sky": ("#D3E6F6", "#1E6AA3"),
+              "clay": ("#FADCCB", "#AD4C1D"), "plum": ("#EBDCF1", "#7E4392"), "slate": ("#D6DEE0", "#4A6068")},
+    "dark": {"leaf": ("#15594A", "#63C2A4"), "honey": ("#4F4518", "#E9BE52"), "sky": ("#164A62", "#73B8E8"),
+             "clay": ("#5A3522", "#F09A6C"), "plum": ("#47345A", "#C9A0E0"), "slate": ("#364A50", "#A6BDC4")},
+}
+
 # text colour that stays readable on each solid stat colour
 INK = "#062A21"
 ON_STAT = {"CPU": INK, "GPU": INK, "RAM": INK, "VRAM": INK}
@@ -107,6 +116,11 @@ def install(app, mode: str = "system") -> str:
 
 
 apply("light")
+
+
+def ink(name: str) -> tuple[str, str]:
+    """(fill, line) of a card colour. No name: the plain card."""
+    return INKS[NAME].get(name, (SURFACE2, SUBTLE))
 
 
 def stat(key: str, soft: bool = False) -> str:

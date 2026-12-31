@@ -243,7 +243,7 @@ def paint_scene(p: QPainter, kind: str, t: float, box: QRectF, ground: str = "BG
     p.scale(scale, scale)
     if kind in SCENES:
         d = Pen(p, theme.TEXT, theme.LIVE, theme.SUBTLE)
-        d.paper = QColor(getattr(theme, ground))
+        d.paper = QColor(ground if ground.startswith("#") else getattr(theme, ground))
         SCENES[kind](d, t % 1.0)
     else:                                           # thinking is the mark itself
         lid, look, sway = Mark.pose("think", t % 1.0)

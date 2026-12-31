@@ -53,6 +53,12 @@ def check_themes():
                            ("SYN_COMMENT", "CODE_BG"), ("SYN_NUMBER", "CODE_BG"), ("TEXT", "ACCENT_SOFT")):
             c = contrast(getattr(theme, ink), getattr(theme, paper))
             assert c >= 4.5, f"{name}: {ink} on {paper} is only {c:.2f}"
+        for card in theme.INKS[name]:
+            fill, line = theme.ink(card)
+            for ink in ("TEXT", "MUTED", "LINK", "DANGER"):
+                c = contrast(getattr(theme, ink), fill)
+                assert c >= 4.5, f"{name}: {ink} on a {card} card is only {c:.2f}"
+            assert contrast(line, theme.BG) >= 3, f"{name}: a {card} line is hard to see"
         for key, ink in theme.ON_STAT.items():
             c = contrast(ink, theme.stat(key))
             assert c >= 4, f"{name}: text on {key} is only {c:.2f}"
