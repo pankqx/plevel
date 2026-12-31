@@ -140,7 +140,7 @@ class Card(QGraphicsObject):
         h = TITLE_Y + self.title_h + (8 + shown if shown else 0) + PAD
         if node.state == "run":
             slim = node.body or node.meta.get("busy_parts")
-            h += (20 if node.body else 92) if self.part else 26 if slim else 118
+            h += (20 if node.body else 92) if self.part else 26 if slim else 126
         elif node.state == "wait":
             h += 14
         if self.cut:
@@ -369,6 +369,7 @@ class Card(QGraphicsObject):
             p.drawText(QRectF(PAD, y + 4, CARD_W - 2 * PAD, 20), Qt.AlignRight | Qt.AlignVCenter, f"{round(pct)}%")
             Vine.line(p, PAD, y + 14, CARD_W - 2 * PAD - 46, pct / 100)
             return
+        y += 8                                      # air between the question and the drawing
         paint_scene(p, self.scene_kind or "think", self.scene_t, QRectF(PAD - 6, y + 4, 128, 88), "SURFACE2")
         p.setFont(theme.font(34, 700, display=True))
         p.setPen(QColor(theme.TEXT))

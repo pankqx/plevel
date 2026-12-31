@@ -167,7 +167,7 @@ class Project:
         for dirpath, dirnames, filenames in os.walk(self.root):
             dirnames[:] = [d for d in dirnames if d not in IGNORE_DIRS and not d.startswith(".git")]
             for fn in filenames:
-                paths.append(os.path.relpath(os.path.join(dirpath, fn), self.root))
+                paths.append(os.path.relpath(os.path.join(dirpath, fn), self.root).replace(os.sep, "/"))
         return paths
 
     @staticmethod
@@ -252,7 +252,7 @@ class Project:
         # too many files: summarise by directory
         counts: dict[str, int] = {}
         for p in paths:
-            d = str(Path(p).parent)
+            d = Path(p).parent.as_posix()
             counts[d] = counts.get(d, 0) + 1
         lines = [f"{d}/  ({n} files)" if d != "." else f"./  ({n} files)" for d, n in sorted(counts.items())]
         out, used = [], 0

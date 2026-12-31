@@ -24,6 +24,7 @@ import ollama
 from PySide6.QtCore import QThread, Signal
 
 from .progress import Progress
+from .system import WINDOWS
 
 DEFAULT_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 if not DEFAULT_HOST.startswith("http"):
@@ -102,6 +103,11 @@ class Call:
                 sock.shutdown(socket.SHUT_RDWR)     # wakes the thread that is waiting to read
             except OSError:
                 pass
+            if WINDOWS:                             # there the reader sleeps on until the socket is gone
+                try:
+                    socket.close(sock.detach())
+                except OSError:
+                    pass
 
     def text(self) -> str:
         return "".join(self)

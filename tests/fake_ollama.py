@@ -185,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
                                           "load_duration": int(Handler.hang * 1e9), "prompt_eval_count": read,
                                           "prompt_eval_duration": int(max(read, 1) * 2e6), "eval_count": len(words),
                                           "eval_duration": int(len(words) * max(self.delay, 0.001) * 1e9)}) + "\n").encode())
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:         # stopped by the user
             pass
 
 

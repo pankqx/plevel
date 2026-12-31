@@ -13,7 +13,7 @@ import docx  # noqa: E402
 import pptx  # noqa: E402
 from PySide6.QtGui import QFont, QGuiApplication, QImage, QPainter, QPdfWriter  # noqa: E402
 
-from plevel import export  # noqa: E402
+from plevel import export, theme  # noqa: E402
 from plevel.documents import Document, DocumentError, has_ocr, read_document, tidy  # noqa: E402
 
 TMP = Path(tempfile.mkdtemp())
@@ -143,7 +143,7 @@ def test_scans():
     img = QImage(1600, 500, QImage.Format_RGB32)
     img.fill(0xFFFFFFFF)
     p = QPainter(img)
-    p.setFont(QFont("DejaVu Sans", 40))
+    p.setFont(QFont("Hanken Grotesk", 40))
     p.drawText(80, 200, "Invoice total 4521 rupees")
     p.end()
     pic, pdf = TMP / "scan.png", TMP / "scan.pdf"
@@ -189,6 +189,7 @@ def test_small_things():
 
 if __name__ == "__main__":
     app = QGuiApplication([])
+    theme.load_fonts()
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
             fn()

@@ -95,7 +95,8 @@ def test_stop_works_before_the_first_word():
         call = oc.Call(BIG, [{"role": "user", "content": "hi"}], host=HOST)
         threading.Timer(0.3, call.cancel).start()
         t = time.time()
-        assert call.text() == "" and time.time() - t < 1.5, "Stop must not wait for the model"
+        said, took = call.text(), time.time() - t
+        assert said == "" and took < 1.5, f"Stop must not wait for the model: {took:.1f} s, {said!r}"
         r = Runner(Job(question="hi", lead=BIG, team=[SMALL, BIG], mode="compare"), HOST)
         threading.Timer(0.3, r.stop).start()
         t = time.time()
