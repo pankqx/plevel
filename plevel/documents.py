@@ -7,13 +7,13 @@ kept as a list of pages, which is how answers can say "page 4".
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .context import TEXT_EXTS, Chunk, est_tokens
+from .system import GET_OCR, find_program, run
 
 PICTURES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 DOCUMENTS = {".pdf", ".docx", ".pptx"} | PICTURES
@@ -160,8 +160,8 @@ def _pdf(path: Path, progress, stop) -> Document:
             if not has_ocr():
                 if len(blank) == n:
                     raise DocumentError(f"{path.name} is a scan: pictures of pages, with no text inside. "
-                                        f"{OCR_HELP}")
-                note = f"{len(blank)} pages are pictures and were skipped. {OCR_HELP}"
+                                        f"{GET_OCR}")
+                note = f"{len(blank)} pages are pictures and were skipped. {GET_OCR}"
             else:
                 for k, i in enumerate(blank[:MAX_OCR_PAGES], 1):
                     if stop():
@@ -176,17 +176,13 @@ def _pdf(path: Path, progress, stop) -> Document:
         pdf.close()
 
 
-OCR_HELP = "Install the free text reader with: sudo apt install tesseract-ocr"
-
-
 def has_ocr() -> bool:
-    return shutil.which("tesseract") is not None
+    return find_program("tesseract") is not None
 
 
 def _tesseract(image: Path) -> str:
     try:
-        r = subprocess.run(["tesseract", str(image), "stdout", "--psm", "3"],
-                           capture_output=True, timeout=120)
+        r = run([find_program("tesseract") or "tesseract", str(image), "stdout", "--psm", "3"], timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
         raise DocumentError(f"The text reader (tesseract) failed: {exc}") from exc
     return tidy(r.stdout.decode("utf-8", "replace"))
@@ -271,7 +267,7 @@ def read_document(path: str | Path, progress=lambda done, total: None, stop=lamb
             doc = _pptx(path)
         elif ext in PICTURES:
             if not has_ocr():
-                raise DocumentError(f"Reading text from a picture needs a text reader. {OCR_HELP}")
+                raise DocumentError(f"Reading text from a picture needs a text reader. {GET_OCR}")
             doc = Document(path.name, [_tesseract(path)], str(path), note="Read with OCR; expect a few wrong letters.")
         else:
             raw = path.read_bytes()

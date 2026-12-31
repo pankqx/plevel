@@ -15,6 +15,7 @@ import psutil
 from PySide6.QtCore import QThread, Signal
 
 from .ollama_client import DEFAULT_HOST, make_client
+from .system import home, run
 
 GPU_QUERY = "name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw"
 
@@ -48,10 +49,7 @@ def parse_nvidia_smi(text: str) -> list[dict]:
 def sample_gpu() -> dict | None:
     """First NVIDIA GPU, or None if nvidia-smi is missing or fails."""
     try:
-        out = subprocess.run(
-            ["nvidia-smi", f"--query-gpu={GPU_QUERY}", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=3,
-        )
+        out = run(["nvidia-smi", f"--query-gpu={GPU_QUERY}", "--format=csv,noheader,nounits"], text=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0:
@@ -135,7 +133,7 @@ def sample_detail(rates: Rates, now: float) -> dict:
     """Per-core load, disk space and traffic, network traffic."""
     out: dict = {"cores": psutil.cpu_percent(interval=None, percpu=True)}
     try:
-        du = psutil.disk_usage("/")
+        du = psutil.disk_usage(home().anchor)
         out["disk_free"], out["disk_total"] = du.free / 2**30, du.total / 2**30
     except OSError:
         pass

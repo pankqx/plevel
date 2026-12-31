@@ -7,15 +7,13 @@ APIs are probed). The result can be exported as a Markdown report to share with 
 from __future__ import annotations
 
 import re
-import subprocess
-import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QTableWidget,
@@ -24,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .render import split_segments
+from .system import run_python
 
 
 # --------------------------------------------------------------- graders
@@ -37,15 +36,8 @@ def _run_python(code: str, harness: str) -> tuple[bool, str]:
     with tempfile.TemporaryDirectory() as d:
         f = Path(d) / "t.py"
         f.write_text(code + "\n\n" + harness, encoding="utf-8")
-        try:
-            r = subprocess.run([sys.executable, "-I", str(f)], capture_output=True, text=True,
-                               timeout=8, cwd=d)
-        except subprocess.TimeoutExpired:
-            return False, "code ran too long"
-    if r.returncode == 0 and "PASS" in r.stdout:
-        return True, "code runs and gives correct results"
-    err = (r.stderr.strip().splitlines() or ["wrong result"])[-1]
-    return False, f"code failed: {err[:100]}"
+        ok, said = run_python(f, 8)
+    return ok, "code runs and gives correct results" if ok else f"code failed: {said[:100]}"
 
 
 def grade_palindrome(ans: str):
@@ -55,8 +47,7 @@ def grade_palindrome(ans: str):
     return _run_python(code, (
         "assert is_palindrome('A man, a plan, a canal: Panama') is True\n"
         "assert is_palindrome('hello') is False\n"
-        "assert is_palindrome('') is True\n"
-        "print('PASS')"))
+        "assert is_palindrome('') is True"))
 
 
 def grade_bugfix(ans: str):
@@ -66,8 +57,7 @@ def grade_bugfix(ans: str):
     return _run_python(code, (
         "assert average([2, 4, 6]) == 4\n"
         "assert average([5]) == 5\n"
-        "assert average([]) == 0\n"
-        "print('PASS')"))
+        "assert average([]) == 0"))
 
 
 def grade_math(ans: str):

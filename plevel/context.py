@@ -24,6 +24,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from .system import run
+
 TEXT_EXTS = {
     ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".kt", ".kts", ".c", ".h",
     ".cpp", ".hpp", ".cc", ".cs", ".go", ".rs", ".rb", ".php", ".swift", ".scala", ".dart",
@@ -147,10 +149,8 @@ class Project:
     def _list_paths(self) -> list[str]:
         if (self.root / ".git").exists():
             try:
-                out = subprocess.run(
-                    ["git", "ls-files", "-co", "--exclude-standard", "-z"],
-                    cwd=self.root, capture_output=True, timeout=15, check=True,
-                ).stdout.decode("utf-8", "replace")
+                out = run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=self.root, timeout=15,
+                          check=True).stdout.decode("utf-8", "replace")
                 paths = [p for p in out.split("\0") if p]
                 if paths:
                     return paths
