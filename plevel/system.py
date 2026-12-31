@@ -35,6 +35,31 @@ def data_dir() -> Path:
     return folder
 
 
+def documents_dir() -> Path:
+    """Where the files that Plevel makes go: Documents/Plevel, or the folder in PLEVEL_DOCUMENTS."""
+    from PySide6.QtCore import QStandardPaths
+    if os.environ.get("PLEVEL_DOCUMENTS"):
+        base = Path(os.environ["PLEVEL_DOCUMENTS"])
+    elif SNAP:                                      # inside a snap, Qt answers with the snap's own folder
+        base = home() / "Documents"
+    else:
+        base = Path(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation) or home())
+    try:
+        (base / "Plevel").mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return home()
+    return base / "Plevel"
+
+
+def settings():
+    """What was chosen in the app. On Windows a plain file beside the chats instead of the registry,
+    so that deleting one folder removes everything."""
+    from PySide6.QtCore import QSettings
+    if WINDOWS:
+        return QSettings(str(data_dir() / "settings.ini"), QSettings.IniFormat)
+    return QSettings("plevel", "plevel")
+
+
 def run(command: list[str], **kw) -> subprocess.CompletedProcess:
     """subprocess.run that never flashes a console window on Windows."""
     if WINDOWS:

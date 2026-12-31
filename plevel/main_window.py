@@ -6,8 +6,8 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSettings, QStandardPaths, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPen
+from PySide6.QtCore import QPoint, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -35,7 +35,7 @@ from .palette import Command, CommandPalette
 from .perf_page import PerformancePage, SidebarMonitor
 from .progress import Pace, Progress
 from .studio import ModelsPage, TeamDialog, default_team
-from .system import SNAP, START_OLLAMA, home
+from .system import START_OLLAMA, documents_dir, home, settings
 from .task import Task
 from .tree import Node, section_text, split_sections
 
@@ -71,6 +71,7 @@ SYSTEM_PRESETS = {
     ),
 }
 
+REPORT_URL = "https://github.com/pankqx/plevel/issues/new?title=Harmful%20answer"
 MAX_ATTACH_BYTES = 200_000
 LANG_BY_EXT = {
     ".py": "python", ".js": "javascript", ".ts": "typescript", ".tsx": "tsx", ".jsx": "jsx",
@@ -241,7 +242,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(900, 600)
 
         self.db = db or Database()
-        self.qs = QSettings("plevel", "plevel")
+        self.qs = settings()
         self.host = DEFAULT_HOST
 
         self.chat_id: int | None = None
@@ -744,7 +745,8 @@ class MainWindow(QMainWindow):
             [act("Bigger text", plain(lambda: self._zoom(1)), "Ctrl+=", icon="plus"),
              act("Smaller text", plain(lambda: self._zoom(-1)), "Ctrl+-"),
              self.monitor_action, self.auto_title_action, self.calm_action],
-            [act("About Plevel", plain(self._about)),
+            [act("Report a harmful answer", plain(self.report_answer), icon="bug"),
+             act("About Plevel", plain(self._about)),
              act("Quit", plain(self.close), QKeySequence.Quit, icon="x")],
         ]
         act("Focus input", plain(self.input.setFocus), "Ctrl+L")
@@ -950,7 +952,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Export", "This map is empty.")
             return
         chat = self.db.get_chat(self.chat_id)
-        path, _ = QFileDialog.getSaveFileName(self, "Export the map", str(self._files_dir() / f"{file_name(chat['title'])}.png"),
+        path, _ = QFileDialog.getSaveFileName(self, "Export the map", str(documents_dir() / f"{file_name(chat['title'])}.png"),
                                               "Picture (*.png)")
         if path:
             self.map.picture().save(path if path.endswith(".png") else path + ".png")
@@ -1220,11 +1222,23 @@ class MainWindow(QMainWindow):
         cur.movePosition(cur.MoveOperation.End)
         self.input.setTextCursor(cur)
 
+    def report_answer(self):
+        """The stores ask for a way to report what a model wrote. This only opens a web page with an
+        empty form: nothing from the chat is sent."""
+        box = QMessageBox(QMessageBox.NoIcon, "Report a harmful answer", "Tell the developer about a harmful answer", QMessageBox.Cancel, self)
+        box.setInformativeText("The answers come from the AI model on your computer, not from a service. The report form opens in your browser "
+                               "and is public. Nothing is filled in for you: write which model it was and what was wrong.")
+        go = box.addButton("Open the form", QMessageBox.AcceptRole)
+        box.exec()
+        if box.clickedButton() is go:
+            QDesktopServices.openUrl(QUrl(REPORT_URL))
+
     def _about(self):
         QMessageBox.about(
             self, f"About {APP_NAME}",
             f"<b>{APP_NAME} {__version__}</b><br>A desktop app for working with your own "
-            f"local models.<br>Everything stays on this computer unless you switch Web on.",
+            f"local models.<br>Everything stays on this computer unless you switch Web on.<br><br>"
+            f"The answers are written by AI models and can be wrong. Check what matters.",
         )
 
     def open_testdrive(self):
@@ -1277,7 +1291,7 @@ class MainWindow(QMainWindow):
         self.set_mode(self.mode)
         self.status_label.setText(f"Connected to Ollama, {len(names)} model{'s' if len(names) != 1 else ''} installed")
         if not names:
-            self.ollama_error = "Ollama is running but has no models. Run:  ollama pull qwen2.5-coder:7b"
+            self.ollama_error = "Ollama is running but has no models yet. Open Models (Ctrl+M) and download one, for example qwen2.5-coder:1.5b."
         self._render()
 
     def _on_models_failed(self, err: str):
@@ -1581,7 +1595,7 @@ class MainWindow(QMainWindow):
     def save_document_text(self):
         """The exact words of the documents, straight from the files."""
         name = Path(self.docs[0].name).stem if len(self.docs) == 1 else "documents"
-        path, _ = QFileDialog.getSaveFileName(self, "Save the text", str(self._files_dir() / f"{name}.txt"), "Text (*.txt)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save the text", str(documents_dir() / f"{name}.txt"), "Text (*.txt)")
         if path:
             text = "\n\n".join((f"===== {d.name} =====\n\n" if len(self.docs) > 1 else "") + d.text() for d in self.docs)
             Path(path).write_text(text + "\n", encoding="utf-8")
@@ -1596,22 +1610,11 @@ class MainWindow(QMainWindow):
         e.acceptProposedAction()
 
     # ------------------------------------------------------- saving answers
-    @staticmethod
-    def _files_dir() -> Path:
-        """Where the files Plevel makes go: Documents/Plevel."""
-        docs = home() / "Documents" if SNAP else QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
-        folder = Path(docs or home()) / "Plevel"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            return home()
-        return folder
-
     def save_answer(self, kind: str, text: str):
         ext, what, _ = FORMATS[kind]
         chat = self.db.get_chat(self.chat_id) if self.chat_id else None
         name = file_name(title_of(text, chat["title"].rstrip("…") if chat else what))
-        path, _ = QFileDialog.getSaveFileName(self, "Save answer", str(self._files_dir() / (name + ext)), f"{what} (*{ext})")
+        path, _ = QFileDialog.getSaveFileName(self, "Save answer", str(documents_dir() / (name + ext)), f"{what} (*{ext})")
         if not path:
             return
         path = path if path.endswith(ext) else path + ext
@@ -1772,7 +1775,7 @@ class MainWindow(QMainWindow):
             web=self.web_btn.isChecked(), docs=list(self.docs), project=self.project,
             system=self.system_edit.toPlainText() if own or coding else GENERAL_PROMPT, own_system=own,
             length=self.length_switch.value(), num_ctx=self.num_ctx(), temperature=self.temperature(),
-            models=dict(self.models), out_dir=self._files_dir())
+            models=dict(self.models), out_dir=documents_dir())
         self.worker = JobWorker(job, self.host, self.progress)
         self.worker.token.connect(self._on_token)
         self.worker.step.connect(self._on_step)
