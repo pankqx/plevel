@@ -5,24 +5,46 @@ The techniques behind the look, so you can rebuild it or use them in another pro
 ## The idea comes first
 
 Generated designs look generated because they start from a style ("dark, purple gradient, glass").
-Designed ones start from the subject. Plevel has "level" in it, so the app borrows from a **spirit level**:
+Designed ones start from the subject. *Plevel* is Czech for **weed**, the plant that grows where nobody planned it,
+goes deep, and branches. That is also what happens when you follow a question. So:
 
-- the mark is a vial; its bubble drifts while the model thinks and settles when it is ready
-- the performance tiles are tanks that fill with liquid
-- everything around those two stays plain, so they are what you remember
+- the logo is a weed whose leaf is an **eye**: stem and leaf make a P. The same eye is the loading animation. It
+  reads along a line, looks around, thinks with its lid half down, and blinks when it is done
+- a chat is a plant: questions continue down the stem or branch off, and a side question puts out a small leaf
+- progress is a red stem that grows from left to right
+- everything around those stays plain, so they are what you remember
+
+![The poster](poster.png)
 
 **Try this on any project:** write down five physical things from its world before choosing a colour. Build one of them.
 
+### The drawing
+
+- Four inks on forest green: mint, bone, crimson and the green itself. Printed-poster grain, no shading.
+- One grid (100 x 100) for every size. Below 30 px the hairlines go and the lines get thicker, or the small icon turns to mud.
+- `mark.py` and `art.py` draw it in code; `tools/make_art.py` makes every icon, tile, banner and the poster from them.
+  Change a curve once and it changes everywhere.
+- A dark rim around the leaf holds it on any background, light or dark.
+
 ## Colour
 
-1. **Give every colour one job.** Cobalt means "you can act on this". Coral, teal, yellow and magenta mean CPU,
-   GPU, RAM and VRAM, everywhere. Yellow-green is only the mark. Bright colours look expensive when they mean something.
-2. **Tint your greys.** No grey here is neutral; each leans blue. Pure `#808080` looks unfinished beside real colour.
+1. **Give every colour one job.** Green-on-bone (or bone-on-green) buttons: press this. **Red: a model is working right now**, and nothing
+   else, so you see it from across the room. Mint: where you are and where a link leads. Ochre: something needs you.
+   Orange, blue, yellow and pink are CPU, GPU, RAM and VRAM, everywhere.
+2. **Tint your greys.** No grey here is neutral; each leans green. Pure `#808080` looks unfinished beside real colour.
 3. **Dark mode is a second palette, not an inversion.** The sidebar is darker than the page in both themes, and
    accents get lighter on dark so they don't sink.
 4. **Solid fills instead of glass.** Depth comes from two surface tones and space. Blur costs GPU time your model needs.
 5. **Test it.** `tests/test_ui.py` fails if any text drops below 4.5:1 contrast. CPU/GPU and RAM/VRAM, the pairs that
    share a graph, were checked for colour-blind separation too.
+
+## The map
+
+- **Zoom changes what is said, not only its size.** Close: the whole text. Further: the headline, and how the text begins, set
+  again in letters you can read. Far: headlines only. Shrinking a page of text gives you grey stripes.
+- **The camera frames, you steer.** A new card brings itself into view; as soon as you pan or zoom, the camera is yours until your next question.
+- **Place follows meaning.** Down is "and then", right is "about this". Nothing overlaps (`arrange()` is tested for it), and a dragged card takes its branch along.
+- **Show the work where it will be.** While a map is written, the cards that are still to come already stand there, dashed. Waiting is shorter when you can see its end.
 
 ## Type and spacing
 
@@ -45,7 +67,10 @@ All of it is in `plevel/motion.py`.
 | **Skip invisible frames** | `Glide(step=...)` | The graph moves about 4 px a second. Painting only when it has moved half a pixel, plus the same limit on the other gauges, cut the page's CPU use from 31% to 13% of a core in testing. |
 | **Stop when done** | everywhere | No idle loops. Hidden or minimised widgets jump straight to their value. |
 | **Ease out** | `OutCubic` | Fast start, soft landing: the app feels like it answered at once. |
-| **Short** | 130 / 220 / 650 ms | Hover, panels, readings. Only the liquid and the mark take longer. |
+| **Short** | 130 / 220 / 650 ms | Hover, panels, readings. Only the liquid and the drawings take longer. |
+| **Never lie about progress** | `progress.py` | Measured speeds, a number that only goes up, and it slows down instead of standing at 100%. |
+| **One scene per kind of work** | `scenes.py` | Searching, reading, planning, writing, judging each have their own line drawing, so a glance tells you what it is doing. 30 frames a second, only while there is work and only while visible. |
+| **A still picture is also a design** | *Reduce motion* | Every scene has one frame that says the same thing standing still. |
 
 ## Painting tricks
 

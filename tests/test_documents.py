@@ -15,6 +15,7 @@ from PySide6.QtGui import QFont, QGuiApplication, QImage, QPainter, QPdfWriter  
 
 from plevel import export, theme  # noqa: E402
 from plevel.documents import Document, DocumentError, has_ocr, read_document, tidy  # noqa: E402
+from plevel.system import GET_OCR  # noqa: E402
 
 TMP = Path(tempfile.mkdtemp())
 
@@ -160,7 +161,7 @@ def test_scans():
         print("   (tesseract is not installed, OCR itself not tested)")
     path, os.environ["PATH"] = os.environ["PATH"], ""
     try:
-        assert "sudo apt install tesseract-ocr" in fails(pdf) and "tesseract" in fails(pic)
+        assert GET_OCR in fails(pdf) and GET_OCR in fails(pic)
     finally:
         os.environ["PATH"] = path
 

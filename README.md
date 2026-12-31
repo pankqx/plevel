@@ -1,24 +1,26 @@
 # Plevel
 
-A native Ubuntu desktop app for working with your local [Ollama](https://ollama.com) models: chat, read documents, write Word files and presentations, and let several models work on one question. Everything runs on your own machine, with no accounts. It works offline; web search is a switch that is off until you turn it on.
+A desktop app for working with the AI models on your own computer, through [Ollama](https://ollama.com). For Ubuntu and Windows. Everything runs on your machine, with no accounts. It works offline; web search is a switch that is off until you turn it on.
 
-![Three models working together, with sample answers and times](docs/team-dark.png)
+![A whole subject as a map of cards, with sample answers](docs/map-dark.png)
 
-![Editing a model, with sample data](docs/models-light.png)
+*Plevel* is Czech for weed: the plant that comes up wherever it finds a crack.
 
-## Features
+## What it does
 
-- **Chats** that are saved, searchable, and easy to rename or delete (the three dots on a chat, the buttons beside its title, `F2`, `Del`)
-- **Read documents**: PDF, Word, PowerPoint, text, and scans or photos (with OCR). Ask questions, summarise, list key points with page numbers, or save the exact text
-- **Write files**: ask for a Word document or a presentation and get a real `.docx` or `.pptx`. Any answer can also be saved as Word, PowerPoint, PDF or Markdown
+- **Answers on a map.** Every question becomes a card. Click any card and the next question grows from it: down for a follow-up, to the side for a new thought. Zoom out and forty cards fit in one look. **Go deeper**, **Simpler** and **Example** are one click.
+- **Explore a topic**: a map of short cards instead of one long answer
+- **Reads documents**: PDF, Word, PowerPoint, text, scans and photos (with OCR). Long ones are read part by part
+- **Writes files**: ask for a Word document or a presentation and get a real `.docx` or `.pptx`. Any answer can also be saved as Word, PowerPoint, PDF or Markdown
 - **Several models together**: *Compare* (all answer, the lead picks the best and fixes it) and *Team* (the lead splits the work, each model does a part, the lead checks and combines)
 - **Web switch**: search online and get answers with numbered, clickable sources
+- **Shows how far it is**: a line drawing of what is happening, a percentage and the time left
 - **Models page**: make your own version of a model, edit it, delete it, download new ones
-- Streaming answers, a **Stop** button that works at once, code cards with **Copy** and **Save**
-- Short, normal or detailed answers; presets and your own instructions; temperature and context length
-- **Project folder**: point Plevel at a code folder and it sends the relevant snippets with each question
+- **Project folder**: point it at your code, and it answers from your files and follows your `AGENTS.md`. The [VS Code extension](https://github.com/pankqx/plevel-watcher) reads a whole project part by part; Plevel uses its notes
 - **Performance page** with live CPU, GPU, RAM and VRAM graphs, temperatures and tokens per second
-- **Command palette** (`Ctrl+K`), light and dark themes, text zoom
+- Chats that are saved, searchable, easy to rename or delete; a command palette (`Ctrl+K`); light and dark themes
+
+![Exploring a topic: finished cards, one being written, three waiting](docs/exploring-light.png)
 
 ## Install (Ubuntu 22.04 or newer)
 
@@ -40,9 +42,19 @@ sudo apt install -y python3-venv libxcb-cursor0
 
 `install.sh` creates a `.venv`, installs the dependencies and adds **Plevel** to your application menu, so afterwards you can just search for it in Activities.
 
+`./run.sh` starts Plevel on its own, so you can close the terminal. Starting it a second time brings the open window to the front. `./run.sh --here` keeps it attached to the terminal and shows its messages, for development.
+
 To read scanned PDFs and photos of text as well: `sudo apt install tesseract-ocr`
 
 **Updating:** `git pull && ./run.sh`. The first start after an update installs anything new (needs internet once).
+
+## Install (Windows 10 or 11)
+
+1. Install [Ollama](https://ollama.com/download) and get a model: `ollama pull qwen2.5-coder:1.5b`
+2. Open the newest run on the [Actions page](https://github.com/pankqx/plevel/actions/workflows/build.yml), download **plevel-windows** under *Artifacts* (you need to be signed in to GitHub), and unzip it.
+3. Unzip `Plevel-…-windows.zip` from inside it and start `Plevel.exe`. Windows warns about unknown apps once: *More info*, then *Run anyway*. That warning goes away with the version from the Microsoft Store.
+
+To build it yourself: `py -m pip install -r requirements.txt pyinstaller`, then `py packaging/windows/build.py`. How to put it in the Microsoft Store and in Ubuntu's App Center: [docs/STORE.md](docs/STORE.md).
 
 ## Using it
 
@@ -50,6 +62,16 @@ To read scanned PDFs and photos of text as well: `sudo apt install tesseract-ocr
 |---|---|
 | New chat | `Ctrl+N` or the **New chat** button |
 | Send | `Enter` (`Shift+Enter` for a new line) |
+| Ask about a card | Click it, then type. Above the message box you see what the question grows from |
+| Ask something unrelated on the same map | Click the empty ground, or **New stem** |
+| Read a card at full size | Double-click it, or the arrows on its corner |
+| See the whole map | `F`, or the frame in the corner. `Ctrl`+scroll zooms, dragging moves |
+| Walk from card to card | `Alt`+arrows |
+| Map, side by side, reading | `Ctrl+1`, `Ctrl+2`, `Ctrl+3` |
+| Fold what grew from a card | The knob on its right edge, or `Space` |
+| Delete a card | `Del`, or the dots on its corner |
+| Save the map as a picture | `Ctrl+Shift+E` |
+| Hide the list of chats | `Ctrl+B` |
 | Stop a reply | `Esc` or the **Stop** button |
 | Rename or delete a chat | The three dots on the chat, the buttons beside its title, double-click, `F2`, `Del` |
 | Attach a file | The paperclip, `Ctrl+O`, or drop it on the window |
@@ -64,6 +86,22 @@ To read scanned PDFs and photos of text as well: `sudo apt install tesseract-ocr
 | Settings | `Ctrl+,` |
 | Try the last question again | `Ctrl+Shift+R` |
 | Text size | `Ctrl+=` / `Ctrl+-` |
+
+### The map
+
+A chat is one long line, and long lines are hard to hold in your head. On the map, a subject keeps its shape.
+
+- An answer with several headings opens into one card per heading. Ask about one of them, and only that card is sent to the model, not the whole answer. Small models do much better with less to look at.
+- Every branch has its own memory: a question sees the cards it grew from, never the branches beside it. So you can follow a side thought and come back.
+- Drag a card and what grew from it comes along. The place is remembered; *Tidy up the map* in the dots menu puts everything back.
+- **Read** shows the same path as an ordinary chat, from top to bottom.
+- Try again on an answer that others grew from makes a second card beside it and keeps the first.
+
+**Explore** (the **Answer** button in the message box) is made for the map: the model plans the subject first, then writes it as short cards, one after another. With several models chosen, each writes some of the cards.
+
+### The percentage
+
+A model can't know how far it is, so this is an estimate: Plevel measures how fast each model loads, reads and writes on your computer, and how long its answers usually are. The first few are rough. It never goes backwards, and it says 100% only when the answer is there.
 
 ### Documents
 
@@ -120,11 +158,13 @@ The line above the input box shows what was used for your last question; hover i
 
 What to expect:
 
-- **It does not read the whole project.** It sees a few thousand tokens of the most relevant code per question. Mention file or function names for better results.
+- **It does not hold the whole project at once.** It sees a few thousand tokens of the most relevant code per question. Mention file or function names for better results.
+- **The rules in `AGENTS.md`** (or `CLAUDE.md`, `.cursorrules`, `CONTRIBUTING.md`) are sent along with every question.
+- **To have every file read**, use the side bar of the [VS Code extension](https://github.com/pankqx/plevel-watcher) once: it goes through the project part by part and keeps notes in `.plevel/`. Plevel then knows what the project is and what each file is for, so it finds files even when your question uses other words than the code.
 - **It re-reads your files from disk on every question**, so edits you make are picked up immediately. Nothing is "learned" or remembered between questions beyond the chat history.
 - **The context length slider matters.** At 8192 tokens roughly 3,500 tokens (about 12 KB of code) go to project snippets; at 16384 about 8,000. Bigger windows use more VRAM/RAM and make the first reply slower.
 - Each chat remembers its project folder, and the last project is reopened at startup.
-- Matching is keyword-based, not semantic: if your question shares no words with the code, the right file can be missed. Name the file or function.
+- Matching is by words, not by meaning: if your question shares no words with the code or the notes, the right file can be missed. Name the file or function.
 
 ### Performance page
 
@@ -168,9 +208,12 @@ Plevel can also talk to a bigger model served by `llama-server` on `127.0.0.1:80
 
 Light, dark, or following Ubuntu's own setting: choose in **Settings**, or press `Ctrl+K` and type "dark". `PLEVEL_THEME=light` (or `dark`, `system`) overrides it for one run. If you prefer stillness, turn on **Reduce motion** in the menu. [docs/DESIGN.md](docs/DESIGN.md) explains how the interface is built.
 
+![Making your own version of a model, with sample data](docs/models-light.png)
+
 ## Troubleshooting
 
-- **"Can't reach Ollama"**: run `sudo systemctl start ollama`, then press `Ctrl+R`. If Ollama listens elsewhere, start Plevel with `OLLAMA_HOST=http://host:11434 ./run.sh`.
+- **"Can't reach Ollama"**: on Ubuntu run `sudo systemctl start ollama`, on Windows start Ollama from the Start menu; then press `Ctrl+R`. If Ollama listens elsewhere, start Plevel with `OLLAMA_HOST=http://host:11434 ./run.sh`.
+- **Nothing opens**: `./run.sh --here` shows why. The messages of the last start are in `~/.local/state/plevel/plevel.log`.
 - **Window does not open, mentions `xcb`**: `sudo apt install libxcb-cursor0`.
 - **Slow replies**: check the performance page (or `ollama ps`) to see whether the model runs on GPU or CPU, and try the 1.5b model. Large project context makes the first token slower because the model must read all of it first.
 - **Out of memory**: lower the context length or switch to a smaller model.
@@ -178,28 +221,29 @@ Light, dark, or following Ubuntu's own setting: choose in **Settings**, or press
 - **"does not support" or "unknown field" errors**: update Ollama (`curl -fsSL https://ollama.com/install.sh | sh`). Making models needs version 0.5.5 or newer.
 - **A scanned PDF has no text**: `sudo apt install tesseract-ocr`, then attach it again.
 
-Chats and the text of attached documents are stored in `~/.local/share/plevel/chats.db`. Delete that file to wipe all history. The files Plevel makes are in `Documents/Plevel`.
+Chats and the text of attached documents are stored in `~/.local/share/plevel/chats.db` (Windows: `%LOCALAPPDATA%\Plevel`; the App Center version: `~/snap/plevel/common/plevel`). Delete that file to wipe all history. The files Plevel makes are in `Documents/Plevel`.
 
 ## Development
 
 ```bash
-.venv/bin/python -m plevel                                          # run
-QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_smoke.py      # headless UI test with a fake Ollama server
-.venv/bin/python tests/test_context.py                              # project indexing and retrieval
-QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_monitor.py    # system monitor with a fake nvidia-smi
-QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_deep.py       # deep brain (fake llama-server)
-QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_ui.py         # themes, animation, performance page, shortcuts
-QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_documents.py  # PDF, Word, PowerPoint and scans, in and out
-QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_jobs.py       # compare, team, long documents, web (local fake site)
-QT_QPA_PLATFORM=offscreen .venv/bin/python tests/test_workflow.py   # the window, used like a person would
+./run.sh --here                          # run it and see its messages
+.venv/bin/python tests/run_all.py        # every test, no screen, model or graphics card needed
 ```
+
+On every push, GitHub runs the tests on Ubuntu and Windows and builds the packages ([build.yml](.github/workflows/build.yml)).
 
 Layout:
 
 ```
 plevel/
   main_window.py   the window and all app logic
-  chat_view.py     messages, code cards, welcome page
+  tree.py          a chat as cards: what continues, what branches off, where each card stands
+  map_view.py      the canvas: cards, stems, camera
+  chat_view.py     reading view: messages, code cards, welcome page
+  mark.py, art.py  the logo and the plant, drawn in code; tools/make_art.py makes every picture from them
+  scenes.py        the line drawings while you wait
+  progress.py      how far, how long: learned from every answer
+  work_view.py     drawing, percentage and time left together
   chat_list.py     the chats in the sidebar, with rename and delete
   jobs.py          several models, long documents, web: every job of more than one step
   job_view.py      steps, sources, file card, document chips
@@ -209,7 +253,7 @@ plevel/
   studio.py        the Models page and the team dialog
   task.py          run one slow function off the UI thread
   perf_page.py     performance page and sidebar monitor
-  gauges.py        painted instruments: level mark, tiles, graphs
+  gauges.py        painted instruments: tiles, graphs
   palette.py       Ctrl+K command palette
   controls.py      icon buttons, segmented switch
   motion.py        every animation
@@ -220,7 +264,11 @@ plevel/
   render.py        markdown + code highlighting -> HTML
   db.py            SQLite chat storage
   theme.py         colours, fonts and stylesheet, light and dark
-tests/             fake Ollama server, smoke test, context and monitor tests
+  system.py        everything that differs between Linux, Windows and the packages
+  single.py        one window per user
+  selftest.py      checks a packaged Plevel
+packaging/, snap/  Windows, Microsoft Store and App Center
+tests/             a fake Ollama server and the tests
 ```
 
 ## Fonts and icons

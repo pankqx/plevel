@@ -1,7 +1,7 @@
 # AGENTS.md: guide for AI assistants working on Plevel
 
-Plevel is a native Ubuntu desktop app (PySide6, Qt 6) for local Ollama models: chat, documents in and
-out, several models on one question, and optional web search. Everything runs on the user's machine. Owner: Pank (GitHub `pankqx`).
+Plevel is a native desktop app (PySide6, Qt 6) for Ubuntu and Windows that works with local Ollama models: answers on a
+map of cards, documents in and out, several models on one question, and optional web search. Everything runs on the user's machine. Owner: Pank (GitHub `pankqx`).
 
 ## Hard rules
 - Commit with identity `pankqx <pankqx@gmail.com>` only. No `Co-Authored-By` trailers, no AI names in commits.
@@ -13,26 +13,25 @@ out, several models on one question, and optional web search. Everything runs on
 ## Run and test
 ```
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
-./run.sh                                   # start the app
-QT_QPA_PLATFORM=offscreen python tests/test_smoke.py
-QT_QPA_PLATFORM=offscreen python tests/test_context.py
-QT_QPA_PLATFORM=offscreen python tests/test_monitor.py
-QT_QPA_PLATFORM=offscreen python tests/test_testdrive.py
-QT_QPA_PLATFORM=offscreen python tests/test_deep.py
-QT_QPA_PLATFORM=offscreen python tests/test_ui.py
-QT_QPA_PLATFORM=offscreen python tests/test_documents.py
-QT_QPA_PLATFORM=offscreen python tests/test_jobs.py
-QT_QPA_PLATFORM=offscreen python tests/test_workflow.py
+./run.sh --here                            # start the app and see its messages
+python tests/run_all.py                    # every test, each in its own process
+QT_QPA_PLATFORM=offscreen python tests/test_map.py      # one of them
 ```
-All nine must print `ALL OK`. Tests use `tests/fake_ollama.py` (a fake server), so no model or GPU is needed.
-Tests set `XDG_CONFIG_HOME` to a temp dir so they never touch real settings; keep that line.
+All must print `ALL OK`, on Ubuntu and on Windows (GitHub checks both). They use `tests/fake_ollama.py`, so no model or GPU is needed.
+Every test imports `tests/sandbox.py` first, which points settings, chats and Documents at throwaway folders. Keep that line.
 For visual changes, render a screenshot with `widget.grab().save(...)` under the offscreen platform and look at it.
 
 ## Map of the code (`plevel/`)
 | File | Job |
 |---|---|
 | `__main__.py` | Entry point: loads fonts, applies the stylesheet, opens the window. |
-| `main_window.py` | `MainWindow`: sidebar, header, chat page, settings panel, menu, and all app logic (send, regenerate, stop, projects, attachments, export). Workers: `PrepareWorker`, `IndexWorker`. |
+| `main_window.py` | `MainWindow`: sidebar, header, chat page, settings panel, menu, and all app logic (send, regenerate, stop, projects, attachments, export). `rows` is the whole tree of messages, `messages` the path that ends at `at`; `_follow()` changes it, `_history()` is what the model gets. Workers: `PrepareWorker`, `IndexWorker`. |
+| `tree.py` | `build(rows, live)` turns messages into `Node`s, `arrange()` gives each card its place. No Qt. |
+| `map_view.py` | `MapView` (camera, picking, dragging, folding), `Card`, `Stem`. `show_tree()` is the only way in; it moves what is there instead of rebuilding. |
+| `mark.py`, `art.py`, `scenes.py` | The logo, the plant on the welcome page, the drawings while you wait. All painted, on a 100 x 100 grid. After a change run `tools/make_art.py`. |
+| `progress.py`, `work_view.py` | `Pace` learns each model's speed, `Progress` turns expected work into a percentage; the worker calls `expect/start/word/finish`, the window reads `percent()`. |
+| `system.py` | Everything that differs between Linux, Windows, snap and packaged builds: folders, settings, `run()`, `find_program()`, `run_python()`. Put new differences here, nowhere else. |
+| `single.py`, `selftest.py` | One window per user; `--self-test FILE` checks that a packaged build is complete. |
 | `chat_view.py` | `ChatView`: per-message widgets (user bubble, assistant message, code card, document card, welcome page). Single entry point: `ChatView.sync(messages, streaming, model, error)`. |
 | `chat_list.py` | `ChatList`: sidebar rows with a "more" button, rename and delete. |
 | `jobs.py` | `Job` (what was asked), `Runner` (does it), `Material` (picks what fits the window), `Board` (the visible steps). Solo with documents or web, compare, team. No Qt. |
@@ -56,6 +55,10 @@ For visual changes, render a screenshot with `widget.grab().save(...)` under the
 ## Conventions and gotchas
 - UI is native Qt widgets, not a web view (avoids Chromium sandbox issues on Ubuntu 24.04). Do not add QtWebEngine.
 - Call `ChatView.sync(...)` to update the conversation; do not poke message widgets directly.
+- A message has a `parent`; 0 starts a new stem. Never assume that messages are one line. Deleting a message deletes what grew from it.
+- New work of more than a second needs `progress.expect(...)` before it and `finish(...)` after it, or the percentage stands still.
+- Colours have one job each (see DESIGN.md): `LIVE` red only while a model works.
+- The version is in `plevel/__init__.py` and `snap/snapcraft.yaml`; a test compares them. The Microsoft Store refuses 0.x.
 - Streaming re-renders on a 70 ms timer in `MainWindow`; keep per-token work cheap.
 - Widgets are transparent by default; only `QMainWindow, QDialog` get the background colour. Give any new panel an `objectName` and style it in `theme.py`.
 - Qt rich text supports only a CSS subset. Wrapping code uses `white-space: pre-wrap`; avoid `overflow`, flexbox, etc.
