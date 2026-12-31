@@ -295,6 +295,17 @@ def main():
     n = win.chat_rows()
     win.close()
 
+    # without Ollama the window is still complete and says what to do
+    host, main_window.DEFAULT_HOST = main_window.DEFAULT_HOST, "http://127.0.0.1:1"
+    win = MainWindow(Database(TMP / "alone.db"))
+    win.resize(1360, 860)
+    win.show()
+    assert wait(app, lambda: win.ollama_error and "Can't reach Ollama" in win.ollama_error)
+    assert wait(app, lambda: win.make_btn.text() == "Answer" and win.project_btn.text() == "Project: none", 2), \
+        ("the buttons keep their words in a wide window", win.width(), win.composer.width(), win.make_btn.text(), win.project_btn.text())
+    win.close()
+    main_window.DEFAULT_HOST = host
+
     # a database from before this version still opens
     import sqlite3
     old = sqlite3.connect(TMP / "old.db")

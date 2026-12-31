@@ -697,6 +697,7 @@ class MainWindow(QMainWindow):
         super().resizeEvent(e)
         self._place_drawer()
         self._fit_composer()
+        QTimer.singleShot(0, self._fit_composer)        # again when the new widths are known
 
     def _build_menu(self):
         """One menu behind the "more" button. Actions also live on the window, which is
