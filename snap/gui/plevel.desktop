@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Plevel
+Comment=Work with the AI models on your own computer
+Exec=plevel
+Icon=${SNAP}/meta/gui/plevel.png
+Terminal=false
+Categories=Development;Utility;
+Keywords=ai;ollama;llm;chat;documents;
+StartupWMClass=plevel

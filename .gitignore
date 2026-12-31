@@ -15,3 +15,9 @@ build/
 .env.*
 !.env.example
 .DS_Store
+
+# snapcraft
+*.snap
+parts/
+prime/
+stage/

@@ -1,0 +1,78 @@
+# The package for Ubuntu's App Center. Build it with:  snapcraft
+# Publishing is explained in docs/STORE.md.
+name: plevel
+title: Plevel
+base: core24
+version: "1.0.0"        # the same as in plevel/__init__.py; a test checks it
+summary: Work with the AI models on your own computer
+description: |
+  Plevel needs Ollama, a free program that runs AI models on your computer. Install it first:
+  https://ollama.com
+
+  Ask, and the answer becomes a card on a map. Click any card to go deeper, get it in simpler
+  words or see an example; every branch keeps its own short memory, so small models stay on
+  the subject.
+
+  * Reads PDF, Word and PowerPoint files, long ones part by part, and scans too
+  * Writes Word documents and presentations with speaker notes
+  * Lets several models answer the same question and picks the best, or shares the work between them
+  * Looks things up online when you switch Web on, and only then
+  * Opens a code project and answers from your files
+  * Shows how far an answer is and how long it still takes
+
+  The answers are written live by AI models on your computer. They can be wrong. Your chats and
+  files stay on your computer.
+icon: snap/gui/plevel.png
+contact: https://github.com/pankqx/plevel/issues
+website: https://github.com/pankqx/plevel
+issues: https://github.com/pankqx/plevel/issues
+source-code: https://github.com/pankqx/plevel
+grade: stable
+confinement: strict
+platforms:
+  amd64:
+
+apps:
+  plevel:
+    command: app/plevel
+    extensions: [gnome]
+    plugs:
+      - network             # Ollama on this computer, and the Web switch
+      - home                # the files and projects you open, and Documents/Plevel
+      - removable-media
+      - system-observe      # the performance page: other apps that use memory
+      - hardware-observe    # the temperature of the processor
+    environment:
+      GIT_EXEC_PATH: $SNAP/usr/lib/git-core
+      TESSDATA_PREFIX: $SNAP/usr/share/tesseract-ocr/5/tessdata
+
+parts:
+  plevel:
+    plugin: nil
+    source: .
+    build-packages:
+      - python3-venv
+      - binutils
+      # PyInstaller copies these into the app, because Qt's window plugin needs them
+      - libxcb-cursor0
+      - libxcb-icccm4
+      - libxcb-image0
+      - libxcb-keysyms1
+      - libxcb-render-util0
+      - libxcb-shape0
+      - libxcb-xinerama0
+      - libxcb-xkb1
+      - libxkbcommon-x11-0
+      - libegl1
+      - libgl1
+      - libdbus-1-3
+      - libfontconfig1
+    stage-packages:
+      - git                 # to leave out what a project's .gitignore leaves out
+      - tesseract-ocr       # reads scans
+    override-build: |
+      python3 -m venv "$CRAFT_PART_BUILD/venv"
+      "$CRAFT_PART_BUILD/venv/bin/pip" install -q -r requirements.txt pyinstaller
+      "$CRAFT_PART_BUILD/venv/bin/pyinstaller" --noconfirm packaging/plevel.spec
+      mkdir -p "$CRAFT_PART_INSTALL"
+      cp -r dist/Plevel "$CRAFT_PART_INSTALL/app"
