@@ -150,6 +150,7 @@ def document_css(base_px: int = 15) -> str:
 
 def stylesheet() -> str:
     chev = str(ASSETS / "chevron-down.svg").replace("\\", "/")
+    tick = str(ASSETS / "check-on.svg").replace("\\", "/")
     return f"""
 * {{ font-family: {UI_CSS}; font-size: 14px; outline: none; }}
 QWidget {{ color: {TEXT}; }}
@@ -217,6 +218,15 @@ QPushButton#primary:focus {{ border: 1px solid {TEXT}; }}
 QPushButton#link {{ background: transparent; border: none; color: {LINK}; padding: 4px 0px; text-align: left; }}
 QPushButton#link:hover, QPushButton#link:focus {{ text-decoration: underline; }}
 
+QCheckBox, QRadioButton {{ spacing: 10px; }}
+QCheckBox::indicator, QRadioButton::indicator {{ width: 16px; height: 16px; border: 1px solid {SUBTLE};
+              background-color: {SURFACE2}; border-radius: 5px; }}
+QRadioButton::indicator {{ border-radius: 9px; }}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover, QCheckBox::indicator:focus,
+QRadioButton::indicator:focus {{ border: 1px solid {ACCENT}; }}
+QCheckBox::indicator:checked {{ background-color: {ACCENT}; border: 1px solid {ACCENT}; image: url({tick}); }}
+QRadioButton::indicator:checked {{ background-color: {ON_ACCENT}; border: 5px solid {ACCENT}; width: 8px; height: 8px; }}
+
 /* ---- lists -------------------------------------------------------- */
 QListWidget {{ background: transparent; border: none; outline: none; }}
 QListWidget::item {{ padding: 8px 11px; border-radius: {R_MD}px; margin: 1px 0px; color: {TEXT}; }}
@@ -248,6 +258,8 @@ QFrame#userBubble {{ background-color: {ACCENT_SOFT}; border: none; border-radiu
 QFrame#codecard {{ background-color: {CODE_BG}; border: none; border-radius: {R_LG}px; }}
 QFrame#userBubble QFrame#codecard {{ background-color: {BG}; border-radius: {R_MD}px; }}
 QFrame#doccard {{ background-color: {BG}; border: 1px solid {BORDER}; border-radius: {R_LG}px; }}
+QFrame#filecard {{ background-color: {SURFACE}; border: none; border-radius: {R_LG}px; }}
+QFrame#chip {{ background-color: {SURFACE}; border: none; border-radius: {R_MD}px; }}
 QFrame#errorcard {{ background-color: {DANGER_SOFT}; border: none; border-radius: {R_LG}px; }}
 QFrame#errorcard QLabel {{ color: {DANGER}; }}
 QTextBrowser, QTextEdit {{ background: transparent; border: none; selection-background-color: {ACCENT};

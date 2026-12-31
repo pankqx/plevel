@@ -2,28 +2,38 @@
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPoint, QSettings, QStandardPaths, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QSlider, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from . import APP_NAME, __version__, icons, motion, theme
 from .chat_view import COLUMN_MAX, ChatView
+from .chat_list import ChatList
 from .context import Project, build_messages
-from .controls import IconButton, Segmented, mix
+from .controls import ElidedLabel, IconButton, Segmented, mix
 from .db import Database
+from .documents import DOCUMENTS, FILTER, OLD_OFFICE, Document, DocumentError, read_document
+from .export import FORMATS, file_name, save as save_as, title_of
 from .gauges import SpeedTrace, Vial
+from .job_view import DocBar, seconds
+from .jobs import GENERAL_PROMPT, LENGTH, Job, instructions
 from .monitor import History, SystemMonitor
-from .ollama_client import DEFAULT_HOST, ChatWorker, ModelListWorker, TitleWorker
+from .ollama_client import (
+    DEFAULT_HOST, ChatWorker, JobWorker, ModelInfo, ModelListWorker, TitleWorker,
+)
 from .palette import Command, CommandPalette
 from .perf_page import PerformancePage, SidebarMonitor
+from .studio import ModelsPage, TeamDialog, default_team
+from .task import Task
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are an expert programming assistant helping a developer with their own projects. "
@@ -67,6 +77,17 @@ LANG_BY_EXT = {
 }
 
 
+# what the three choices beside the message box are called: (key, icon, name, explanation)
+MAKES = [("chat", "message-square", "Answer", "Answer in the chat"),
+         ("word", "file-text", "Word", "Write a Word document (.docx)"),
+         ("slides", "presentation", "Slides", "Make a presentation (.pptx)")]
+MODES = [("solo", "message-square", "One model", "One model answers. Fastest."),
+         ("compare", "scale", "Compare", "Every model answers, the lead picks the best and fixes it"),
+         ("team", "users", "Team", "The lead splits the work, each model does a part, the lead combines it")]
+QUICK = {"summary": "Summarise this document.",
+         "points": "List the key points of this document, with the page each one comes from."}
+
+
 # ------------------------------------------------------------ workers
 class PrepareWorker(QThread):
     """Rescans the project and builds the final message list off the UI thread."""
@@ -89,6 +110,32 @@ class PrepareWorker(QThread):
             self.ready.emit(msgs, info)
         except Exception as exc:
             self.failed.emit(str(exc))
+
+
+class ReadWorker(QThread):
+    """Reads attached documents one after another."""
+
+    read = Signal(object)               # Document
+    problem = Signal(str)
+    progress = Signal(str)
+
+    def __init__(self, paths: list[Path]):
+        super().__init__()
+        self.paths = paths
+        self.stopped = False
+
+    def run(self):
+        while self.paths and not self.stopped:      # more may be added while this runs
+            path = self.paths.pop(0)
+            self.progress.emit(f"Reading {path.name}")
+            try:
+                doc = read_document(path, lambda i, n, name=path.name: self.progress.emit(
+                    f"Reading {name}, page {i} of {n}"), lambda: self.stopped)
+            except DocumentError as exc:
+                if not self.stopped:
+                    self.problem.emit(str(exc))
+                continue
+            self.read.emit(doc)
 
 
 class IndexWorker(QThread):
@@ -118,7 +165,8 @@ class InputBox(QPlainTextEdit):
         self._on_send = on_send
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setPlaceholderText("Ask about your code")
+        self.setPlaceholderText("Ask anything, or drop a file here")
+        self.setAcceptDrops(False)              # the window takes dropped files
         self.document().documentLayout().documentSizeChanged.connect(self._fit)
         self._fit()
 
@@ -190,8 +238,21 @@ class MainWindow(QMainWindow):
 
         self.chat_id: int | None = None
         self.messages: list[tuple[str, str]] = []
-        self.attachments: list[Path] = []
-        self.worker: ChatWorker | None = None
+        self.extras: dict[int, dict] = {}       # how a message was made, by its position
+        self.attachments: list[Path] = []       # small text files, pasted into the next message
+        self.docs: list[Document] = []          # documents that stay with this chat
+        self.read_worker: ReadWorker | None = None
+        self._old_readers: list[ReadWorker] = []
+        self.reading = ""                       # "Reading report.pdf, page 3 of 40"
+        self.waiting_to_send = False
+        self.live_steps: list[dict] = []        # steps of the answer being made now
+        self.job_meta: dict | None = None
+        self.make, self.mode = "chat", "solo"
+        self.team: list[str] = []
+        self.lead = ""
+        self.models: dict[str, ModelInfo] = {}
+        self.save_task: Task | None = None
+        self.worker: ChatWorker | JobWorker | None = None
         self.model_worker: ModelListWorker | None = None
         self.title_worker: TitleWorker | None = None
         self.streaming_text: str | None = None
@@ -222,6 +283,7 @@ class MainWindow(QMainWindow):
         self._render_timer.setInterval(70)
         self._render_timer.timeout.connect(self._render)
 
+        self.setAcceptDrops(True)
         self._build_ui()
         self._build_menu()
         self._restore_settings()
@@ -286,13 +348,10 @@ class MainWindow(QMainWindow):
         self.search_box.textChanged.connect(self.reload_chat_list)
         lay.addWidget(self.search_box)
 
-        self.chat_list = QListWidget()
-        self.chat_list.itemClicked.connect(self._on_chat_clicked)
-        self.chat_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.chat_list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
-        self.chat_list.setTextElideMode(Qt.ElideRight)
-        self.chat_list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.chat_list.customContextMenuRequested.connect(self._chat_context_menu)
+        self.chat_list = ChatList()
+        self.chat_list.open_requested.connect(self._on_chat_clicked)
+        self.chat_list.rename_requested.connect(self.rename_chat)
+        self.chat_list.delete_requested.connect(self.delete_chat)
         lay.addWidget(self.chat_list, 1)
 
         self.side_monitor = SidebarMonitor()
@@ -318,16 +377,27 @@ class MainWindow(QMainWindow):
         hl.setContentsMargins(22, 12, 16, 10)
         hl.setSpacing(4)
         self.back_btn = IconButton("arrow-left", "Back to the chat (Esc)")
-        self.back_btn.clicked.connect(lambda: self.show_performance(False))
+        self.back_btn.clicked.connect(lambda: self.show_page(self.chat_page))
         self.back_btn.hide()
         hl.addWidget(self.back_btn)
-        self.title_label = QLabel("New chat")
+        self.title_label = ElidedLabel("New chat")
         self.title_label.setObjectName("title")
         self.title_label.setContentsMargins(6, 0, 0, 0)
-        hl.addWidget(self.title_label, 1)
+        hl.addWidget(self.title_label)
+        self.rename_btn = IconButton("pencil", "Rename this chat (F2)", size=32)
+        self.rename_btn.clicked.connect(lambda: self.rename_chat())
+        hl.addWidget(self.rename_btn)
+        self.delete_btn = IconButton("trash-2", "Delete this chat", size=32)
+        self.delete_btn.clicked.connect(lambda: self.delete_chat())
+        hl.addWidget(self.delete_btn)
+        hl.addStretch(1)
         find = IconButton("search", "Find a chat, model or action (Ctrl+K)")
         find.clicked.connect(self.open_palette)
         hl.addWidget(find)
+        self.models_btn = IconButton("box", "Models: make, edit, download (Ctrl+M)")
+        self.models_btn.setCheckable(True)
+        self.models_btn.clicked.connect(lambda on: self.show_page(self.studio if on else self.chat_page))
+        hl.addWidget(self.models_btn)
         self.perf_btn = IconButton("activity", "Performance (Ctrl+P)")
         self.perf_btn.setCheckable(True)
         self.perf_btn.clicked.connect(self.show_performance)
@@ -341,8 +411,12 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.chat_page = self._build_chat_page()
         self.perf = PerformancePage()
+        self.studio = ModelsPage(self.host)
+        self.studio.changed.connect(self.refresh_models)
+        self.studio.use_model.connect(self._chat_with)
         self.pages.addWidget(self.chat_page)
         self.pages.addWidget(self.perf)
+        self.pages.addWidget(self.studio)
         lay.addWidget(self.pages, 1)
         return center
 
@@ -354,6 +428,7 @@ class MainWindow(QMainWindow):
         self.chat = ChatView(15)
         self.chat.prompt_chosen.connect(self._use_prompt)
         self.chat.regenerate_requested.connect(self.regenerate)
+        self.chat.save_requested.connect(self.save_answer)
         self.chat.testdrive_requested.connect(self.open_testdrive)
         lay.addWidget(self.chat, 1)
 
@@ -363,10 +438,11 @@ class MainWindow(QMainWindow):
         fl.setContentsMargins(0, 4, 0, 12)
         fl.setSpacing(6)
 
-        self.attach_label = QLabel("")
-        self.attach_label.setObjectName("muted")
-        self.attach_label.setVisible(False)
-        fl.addWidget(_centered(self.attach_label))
+        self.doc_bar = DocBar()
+        self.doc_bar.remove_document.connect(self.remove_document)
+        self.doc_bar.remove_file.connect(self.remove_file)
+        self.doc_bar.action.connect(self._doc_action)
+        fl.addWidget(_centered(self.doc_bar))
         self.context_label = QLabel("")
         self.context_label.setObjectName("muted")
         self.context_label.setWordWrap(True)
@@ -388,7 +464,7 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
         on = "BG" if theme.NAME == "light" else "SURFACE2"
-        self.attach_btn = IconButton("paperclip", "Attach code files (Ctrl+O)", on=on)
+        self.attach_btn = IconButton("paperclip", "Attach a PDF, Word, PowerPoint, picture or code file (Ctrl+O)", on=on)
         self.attach_btn.clicked.connect(self.attach_files)
         row.addWidget(self.attach_btn)
         self.project_btn = IconButton("folder", "", "Project: none", on=on)
@@ -397,11 +473,24 @@ class MainWindow(QMainWindow):
                                     "the files relevant to each question")
         self.project_btn.clicked.connect(self._open_project_menu)
         row.addWidget(self.project_btn)
+        self.web_btn = IconButton("globe", "Search the web for this chat's questions. Your search words leave the "
+                                  "laptop; your files don't. (Ctrl+Shift+W)", "Web", on=on)
+        self.web_btn.setCheckable(True)
+        self.web_btn.toggled.connect(self._on_web)
+        row.addWidget(self.web_btn)
+        self.make_btn = IconButton("message-square", "What to make: an answer, a Word document or slides", "Answer", on=on)
+        self.make_btn.menu_mark = True
+        self.make_btn.clicked.connect(self._open_make_menu)
+        row.addWidget(self.make_btn)
         row.addStretch(1)
+        self.mode_btn = IconButton("users", "Use one model, or let several work together", "One model", on=on)
+        self.mode_btn.menu_mark = True
+        self.mode_btn.clicked.connect(self._open_mode_menu)
+        row.addWidget(self.mode_btn)
         self.model_combo = QComboBox()
         self.model_combo.setObjectName("model")
         self.model_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.model_combo.setMaximumWidth(300)
+        self.model_combo.setMaximumWidth(230)
         self.model_combo.setToolTip("Which local model answers")
         self.model_combo.currentTextChanged.connect(self._on_model_changed)
         row.addWidget(self.model_combo)
@@ -433,7 +522,15 @@ class MainWindow(QMainWindow):
         self.settings_panel.setObjectName("drawer")
         self.settings_panel.setFixedWidth(self.DRAWER)
         self.drawer_open = motion.Glide(self.settings_panel, 0.0, motion.NORMAL, changed=self._place_drawer)
-        lay = QVBoxLayout(self.settings_panel)
+        outer = QVBoxLayout(self.settings_panel)
+        outer.setContentsMargins(1, 0, 0, 0)
+        scroll = motion.SmoothScrollArea()          # a small window scrolls instead of squashing
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner = QWidget()
+        scroll.setWidget(inner)
+        outer.addWidget(scroll)
+        lay = QVBoxLayout(inner)
         lay.setContentsMargins(20, 14, 16, 18)
         lay.setSpacing(8)
 
@@ -458,6 +555,12 @@ class MainWindow(QMainWindow):
                                        ("system", "System", "monitor")])
         self.theme_switch.chosen.connect(self.set_theme)
         lay.addWidget(self.theme_switch)
+        lay.addSpacing(12)
+
+        section("Answers")
+        self.length_switch = Segmented([("short", "Short", ""), ("normal", "Normal", ""), ("full", "Detailed", "")])
+        self.length_switch.chosen.connect(lambda v: self.qs.setValue("length", v))
+        lay.addWidget(self.length_switch)
         lay.addSpacing(12)
 
         section("Instructions for the model")
@@ -501,6 +604,11 @@ class MainWindow(QMainWindow):
         self.ctx_slider, self.ctx_label = slider(
             "Context length", 2, 32, self._on_ctx,
             "Longer sees more of your code, but uses more memory and starts answering later")
+        self.own_note = QLabel("")
+        self.own_note.setObjectName("tiny")
+        self.own_note.setWordWrap(True)
+        self.own_note.hide()
+        lay.addWidget(self.own_note)
         host = QLabel(f"Ollama at {self.host}")
         host.setObjectName("tiny")
         lay.addWidget(host)
@@ -518,6 +626,7 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._place_drawer()
+        self._fit_composer()
 
     def _build_menu(self):
         """One menu behind the "more" button. Actions also live on the window, which is
@@ -543,8 +652,13 @@ class MainWindow(QMainWindow):
             [act("New chat", plain(self.new_chat), QKeySequence.New, icon="plus"),
              act("Open project folder", plain(self.open_project_dialog), "Ctrl+Shift+O", icon="folder"),
              act("Attach files", plain(self.attach_files), "Ctrl+O", icon="paperclip"),
-             act("Export chat as Markdown", plain(self.export_chat), "Ctrl+E", icon="download")],
+             act("Search the web for my questions", plain(self.web_btn.toggle), "Ctrl+Shift+W", icon="globe"),
+             act("Export chat as Markdown", plain(self.export_chat), "Ctrl+E", icon="download"),
+             act("Rename this chat", plain(self.rename_chat), "F2", icon="pencil"),
+             act("Delete this chat", plain(self.delete_chat), icon="trash-2")],
             [act("Find anything", plain(self.open_palette), "Ctrl+K", icon="search"),
+             act("Models", plain(self._toggle_models), "Ctrl+M", icon="box"),
+             act("Choose who works together", plain(self.choose_team), icon="users"),
              act("Performance", plain(self._toggle_performance), "Ctrl+P", icon="activity"),
              act("Settings", plain(lambda: self._toggle_settings(not self.drawer_open.target)), "Ctrl+,",
                  icon="sliders-horizontal"),
@@ -578,31 +692,132 @@ class MainWindow(QMainWindow):
         menu.popup(top - QPoint(0, menu.sizeHint().height() + 6))
 
     # ------------------------------------------------- pages, theme, palette
-    def show_performance(self, on: bool):
-        page = self.perf if on else self.chat_page
-        self.perf_btn.setChecked(bool(on))
+    def show_page(self, page: QWidget):
+        """Switch between the chat, the performance page and the models page."""
+        self.perf_btn.setChecked(page is self.perf)
+        self.models_btn.setChecked(page is self.studio)
         if self.pages.currentWidget() is page:
             return
 
         def change():
             self.pages.setCurrentWidget(page)
-            self.back_btn.setVisible(bool(on))
+            self.back_btn.setVisible(page is not self.chat_page)
             self._update_title()
         motion.crossfade(self.center, change)
         if self.monitor:
-            self.monitor.set_detailed(bool(on))
-        if not on:
+            self.monitor.set_detailed(page is self.perf)
+        if page is self.chat_page:
             self.input.setFocus()
-            return
-        if self.speed:
-            self.perf.show_speed(self.speed, self.pending_model)
-        if self.last_stats:
-            self.perf.show_stats(self.last_stats, self.history)
-        elif not self.monitor:
-            self.perf.show_off()
+        elif page is self.perf:
+            if self.speed:
+                self.perf.show_speed(self.speed, self.pending_model)
+            if self.last_stats:
+                self.perf.show_stats(self.last_stats, self.history)
+            elif not self.monitor:
+                self.perf.show_off()
+
+    def show_performance(self, on: bool):
+        self.show_page(self.perf if on else self.chat_page)
 
     def _toggle_performance(self):
         self.show_performance(self.pages.currentWidget() is not self.perf)
+
+    def _toggle_models(self):
+        self.show_page(self.chat_page if self.pages.currentWidget() is self.studio else self.studio)
+
+    def _chat_with(self, name: str):
+        """From the Models page: a new chat with this model."""
+        if self._busy():
+            return
+        self.new_chat()
+        self.set_mode("solo")
+        self.model_combo.setCurrentText(name)
+
+    # ------------------------------------------ what to make, and who does it
+    def _choices(self, button: IconButton, options, current: str, pick) -> QMenu:
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        for key, icon, name, about in options:
+            a = menu.addAction(icons.icon(icon, theme.LINK if key == current else theme.MUTED), about)
+            a.triggered.connect(lambda _=False, k=key: pick(k))
+        return menu
+
+    def _popup_above(self, menu: QMenu, button: IconButton):
+        top = button.mapToGlobal(button.rect().topLeft())
+        menu.popup(top - QPoint(0, menu.sizeHint().height() + 6))
+
+    def _open_make_menu(self):
+        self._popup_above(self._choices(self.make_btn, MAKES, self.make, self.set_make), self.make_btn)
+
+    def _open_mode_menu(self):
+        menu = self._choices(self.mode_btn, MODES, self.mode, self.set_mode)
+        menu.addSeparator()
+        menu.addAction("Choose who works together", self.choose_team)
+        self._popup_above(menu, self.mode_btn)
+
+    def set_make(self, key: str):
+        self.make = key
+        _, icon, name, about = next(m for m in MAKES if m[0] == key)
+        self.make_btn.icon_name = icon
+        self.make_btn.setText(name)
+        self.make_btn.lit = key != "chat"
+        self.input.setPlaceholderText({"chat": "Ask anything, or drop a file here", "word": "What should the document be about?",
+                                       "slides": "What should the presentation be about?"}[key])
+        self._fit_composer()
+
+    def set_mode(self, key: str):
+        if key != "solo" and len(self._team()) < 2:
+            self.status_label.setText("This needs at least two models. Download another one on the Models page (Ctrl+M).")
+            key = "solo"
+        self.mode = key
+        self._show_mode()
+
+    def _team(self) -> list[str]:
+        """The chosen models that are still installed, or a sensible default."""
+        team = [m for m in self.team if m in self.models]
+        if len(team) < 2 or self.lead not in team:
+            team, self.lead = default_team(self.models)
+            self.team = list(team)
+        return team
+
+    def _show_mode(self):
+        _, icon, name, _ = next(m for m in MODES if m[0] == self.mode)
+        together = self.mode != "solo"
+        self.mode_btn.icon_name = icon if together else "users"
+        n = len(self._team()) if together else 0
+        self.mode_btn.setText(f"{name}: {n} models" if together else name)
+        self.mode_btn.setToolTip("Taking part: " + ", ".join(self.models[m].label for m in self._team())
+                                 + f". Led by {self.models[self.lead].label}." if together else
+                                 "Use one model, or let several work together")
+        self.mode_btn.lit = together
+        self.model_combo.setVisible(not together)
+        self._fit_composer()
+
+    def choose_team(self):
+        if len(self.models) < 2:
+            self.status_label.setText("You need at least two models for this. Download another one on the Models page (Ctrl+M).")
+            return
+        dialog = TeamDialog(self.models, self._team(), self.lead, self)
+        if dialog.exec() == TeamDialog.Accepted:
+            self.team, self.lead = dialog.team(), dialog.lead()
+            self.qs.setValue("team", "\n".join(self.team))
+            self.qs.setValue("lead", self.lead)
+            if self.mode == "solo":
+                self.mode = "team"
+            self._show_mode()
+
+    def _on_web(self, on: bool):
+        self.status_label.setText("Web is on: your questions are searched online." if on else "Web is off: nothing leaves this laptop.")
+
+    def _fit_composer(self):
+        """In a narrow window the buttons keep their icons and drop their words."""
+        if not hasattr(self, "mode_btn"):
+            return
+        wide = self.composer.width() >= 690
+        proj = self.project.name if self.project else "none"
+        self.web_btn.setText("Web" if wide else "")
+        self.make_btn.setText(next(m[2] for m in MAKES if m[0] == self.make) if wide or self.make != "chat" else "")
+        self.project_btn.setText(f"Project: {proj}" if wide or self.project else "")
 
     def set_theme(self, mode: str):
         """Switch light / dark / system with one dissolve over the whole window."""
@@ -614,9 +829,10 @@ class MainWindow(QMainWindow):
 
         def change():
             theme.install(QApplication.instance(), mode)
-            for b in (self.attach_btn, self.project_btn):
+            for b in (self.attach_btn, self.project_btn, self.web_btn, self.make_btn, self.mode_btn):
                 b.on = "BG" if theme.NAME == "light" else "SURFACE2"
             self.chat.rebuild()
+            self._show_docs()
             if self.testdrive:
                 self.testdrive.recolour()
         try:
@@ -670,6 +886,12 @@ class MainWindow(QMainWindow):
         self.calm_action.setChecked(self.qs.value("reduce_motion", "false") == "true")
         self.chat.base_px = int(self.qs.value("text_px", 15))
         self.theme_switch.set_value(theme.MODE)
+        self.length_switch.set_value(self.qs.value("length", "short"))
+        self.team = [m for m in str(self.qs.value("team", "")).split("\n") if m]
+        self.lead = str(self.qs.value("lead", ""))
+        self.mode = str(self.qs.value("mode", "solo"))
+        if self.mode not in [m[0] for m in MODES]:
+            self.mode = "solo"
         QApplication.instance().styleHints().colorSchemeChanged.connect(self._system_theme_changed)
 
     def closeEvent(self, event):
@@ -679,6 +901,7 @@ class MainWindow(QMainWindow):
         self.qs.setValue("system_prompt", self.system_edit.toPlainText())
         self.qs.setValue("auto_title", "true" if self.auto_title_action.isChecked() else "false")
         self.qs.setValue("text_px", self.chat.base_px)
+        self.qs.setValue("mode", self.mode)
         self.qs.setValue("reduce_motion", "true" if self.calm_action.isChecked() else "false")
         self.qs.setValue("last_model", self.model_combo.currentText())
         self.qs.setValue("monitor", "true" if self.monitor_action.isChecked() else "false")
@@ -691,7 +914,12 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self.worker.stop()
             self.worker.wait(3000)
-        for w in (self.prepare_worker, self.index_worker):
+        if self.read_worker:
+            self.read_worker.stopped = True
+        if self.studio.task:
+            self.studio.task.stop()
+        for w in (*self._old_readers, self.prepare_worker, self.index_worker, self.read_worker, self.studio.task, self.save_task,
+                  self.title_worker, self.model_worker):
             if w and w.isRunning():
                 w.wait(3000)
         self.db.close()
@@ -730,12 +958,16 @@ class MainWindow(QMainWindow):
     def _escape(self):
         if self.drawer_open.target:
             self._toggle_settings(False)
-        elif self.pages.currentWidget() is self.perf:
-            self.show_performance(False)
+        elif self.pages.currentWidget() is not self.chat_page:
+            self.show_page(self.chat_page)
         elif self._busy():
             self.send_or_stop()
 
-    def _use_prompt(self, text: str):
+    def _use_prompt(self, text: str, kind: str = "chat"):
+        if kind == "file":
+            self.attach_files()
+            return
+        self.set_make(kind)
         self.input.setPlainText(text)
         self.input.setFocus()
         cur = self.input.textCursor()
@@ -745,8 +977,8 @@ class MainWindow(QMainWindow):
     def _about(self):
         QMessageBox.about(
             self, f"About {APP_NAME}",
-            f"<b>{APP_NAME} {__version__}</b><br>A private chat app for your local Ollama models, "
-            f"built for coding help.<br>Everything stays on this computer.",
+            f"<b>{APP_NAME} {__version__}</b><br>A desktop app for working with your own "
+            f"local models.<br>Everything stays on this computer unless you switch Web on.",
         )
 
     def open_testdrive(self):
@@ -762,6 +994,8 @@ class MainWindow(QMainWindow):
         if self._busy():
             return False
         self.new_chat()
+        self.set_mode("solo")                   # a test is about one model on its own
+        self.web_btn.setChecked(False)
         self.input.setPlainText(text)
         self.send()
         return True
@@ -770,9 +1004,14 @@ class MainWindow(QMainWindow):
     def refresh_models(self):
         self.status_label.setText("Connecting to Ollama")
         self.model_worker = ModelListWorker(self.host)
+        self.model_worker.details.connect(self._on_model_details)
         self.model_worker.done.connect(self._on_models)
         self.model_worker.failed.connect(self._on_models_failed)
         self.model_worker.start()
+
+    def _on_model_details(self, models: dict):
+        self.models = models
+        self.studio.set_models(models)
 
     def _on_models(self, names: list[str]):
         self.ollama_error = None
@@ -788,6 +1027,8 @@ class MainWindow(QMainWindow):
             small = [n for n in names if "1.5b" in n or ":1b" in n or ":3b" in n]
             self.model_combo.setCurrentText((small or names)[0])
         self.model_combo.blockSignals(False)
+        self._show_own_settings(self.model_combo.currentText())
+        self.set_mode(self.mode)
         self.status_label.setText(f"Connected to Ollama, {len(names)} model{'s' if len(names) != 1 else ''} installed")
         if not names:
             self.ollama_error = "Ollama is running but has no models. Run:  ollama pull qwen2.5-coder:7b"
@@ -802,7 +1043,21 @@ class MainWindow(QMainWindow):
         self.status_label.setText("Ollama not reachable")
         self._render()
 
+    def _show_own_settings(self, name: str):
+        """A model made on the Models page brings its own settings; say so where the sliders are."""
+        info = self.models.get(name)
+        own = info.options if info else {}
+        text = ""
+        if info and info.custom:
+            bits = ["instructions"] if info.system else []
+            bits += [f"temperature {own['temperature']:.1f}"] if "temperature" in own else []
+            bits += [f"context length {own['num_ctx']:,}"] if "num_ctx" in own else []
+            text = f"{info.label} brings its own {', '.join(bits)}. Change those on the Models page." if bits else ""
+        self.own_note.setText(text)
+        self.own_note.setVisible(bool(text))
+
     def _on_model_changed(self, name: str):
+        self._show_own_settings(name)
         if self.chat_id is not None and name:
             self.db.update_chat(self.chat_id, model=name)
 
@@ -844,8 +1099,10 @@ class MainWindow(QMainWindow):
                 self.chat_list.setCurrentItem(item)
 
     def _update_title(self):
-        if self.pages.currentWidget() is self.perf:
-            self.title_label.setText("Performance")
+        if self.pages.currentWidget() is not self.chat_page:
+            self.title_label.setText("Performance" if self.pages.currentWidget() is self.perf else "Models")
+            self.rename_btn.hide()
+            self.delete_btn.hide()
             return
         title = "New chat"
         if self.chat_id is not None:
@@ -853,6 +1110,8 @@ class MainWindow(QMainWindow):
             if chat:
                 title = chat["title"]
         self.title_label.setText(title)
+        for b in (self.rename_btn, self.delete_btn):
+            b.setVisible(self.chat_id is not None)
 
     def new_chat(self):
         if self._busy():
@@ -860,9 +1119,13 @@ class MainWindow(QMainWindow):
         self.show_performance(False)
         self.chat_id = None
         self.messages = []
+        self.extras = {}
         self.attachments = []
+        self.docs = []
+        self._stop_reading()
         self.last_info = None
-        self._update_attach_label()
+        self.set_make("chat")
+        self._show_docs()
         self._update_context_label()
         self.chat_list.clearSelection()
         self.system_edit.blockSignals(True)
@@ -872,11 +1135,21 @@ class MainWindow(QMainWindow):
         self._render()
         self.input.setFocus()
 
-    def _on_chat_clicked(self, item: QListWidgetItem):
-        cid = item.data(Qt.UserRole)
-        if cid is None or self._busy():
+    def _on_chat_clicked(self, chat_id: int):
+        if chat_id == self.chat_id and self.pages.currentWidget() is self.chat_page:
             return
-        self.open_chat(cid)
+        if self._busy():
+            self._select_current_chat()
+            return
+        self.open_chat(chat_id)
+
+    def _select_current_chat(self):
+        """Put the highlight back on the chat that is open."""
+        for i in range(self.chat_list.count()):
+            if self.chat_list.item(i).data(Qt.UserRole) == self.chat_id is not None:
+                self.chat_list.setCurrentRow(i)
+                return
+        self.chat_list.setCurrentRow(-1)
 
     def open_chat(self, chat_id: int):
         chat = self.db.get_chat(chat_id)
@@ -884,7 +1157,13 @@ class MainWindow(QMainWindow):
             return
         self.show_performance(False)
         self.chat_id = chat_id
-        self.messages = [(m["role"], m["content"]) for m in self.db.get_messages(chat_id)]
+        rows = self.db.get_messages(chat_id)
+        self.messages = [(m["role"], m["content"]) for m in rows]
+        self.extras = {i: json.loads(m["meta"]) for i, m in enumerate(rows) if m["meta"]}
+        self.attachments = []
+        self._stop_reading()
+        self.docs = [self._document(d) for d in self.db.get_documents(chat_id)]
+        self._show_docs()
         self.system_edit.blockSignals(True)
         self.system_edit.setPlainText(chat["system_prompt"])
         self.system_edit.blockSignals(False)
@@ -903,29 +1182,35 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._render(scroll_bottom=True)
 
-    def _chat_context_menu(self, pos):
-        item = self.chat_list.itemAt(pos)
-        if not item or item.data(Qt.UserRole) is None:
+    def rename_chat(self, chat_id: int | None = None):
+        item = self.chat_list.currentItem()
+        if chat_id is None and self.chat_list.hasFocus() and item:
+            chat_id = item.data(Qt.UserRole)        # F2 while moving through the list
+        cid = self.chat_id if chat_id is None else chat_id
+        chat = self.db.get_chat(cid) if cid is not None else None
+        if not chat:
             return
-        menu = QMenu(self)
-        rename = menu.addAction("Rename")
-        delete = menu.addAction("Delete")
-        chosen = menu.exec(self.chat_list.mapToGlobal(pos))
-        cid = item.data(Qt.UserRole)
-        if chosen == rename:
-            text, ok = QInputDialog.getText(self, "Rename chat", "Title:", text=item.text())
-            if ok and text.strip():
-                self.db.update_chat(cid, title=text.strip()[:80])
-                self.reload_chat_list()
-                self._update_title()
-        elif chosen == delete:
-            if QMessageBox.question(self, "Delete chat", f"Delete “{item.text()}”?") == QMessageBox.Yes:
-                if self._busy() and cid == self.chat_id:
-                    return
-                self.db.delete_chat(cid)
-                if cid == self.chat_id:
-                    self.new_chat()
-                self.reload_chat_list()
+        text, ok = QInputDialog.getText(self, "Rename chat", "Name of this chat", text=chat["title"])
+        if ok and text.strip():
+            self._set_title(cid, text.strip()[:80])
+
+    def delete_chat(self, chat_id: int | None = None):
+        cid = self.chat_id if chat_id is None else chat_id
+        chat = self.db.get_chat(cid) if cid is not None else None
+        if not chat or (cid == self.chat_id and self._busy()):
+            return
+        box = QMessageBox(QMessageBox.NoIcon, "Delete chat", f"Delete “{chat['title']}”?",
+                          QMessageBox.Cancel, self)
+        box.setInformativeText("Its messages are removed from this laptop. This can't be undone.")
+        yes = box.addButton("Delete", QMessageBox.DestructiveRole)
+        box.setDefaultButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() is not yes:
+            return
+        self.db.delete_chat(cid)
+        if cid == self.chat_id:
+            self.new_chat()
+        self.reload_chat_list()
 
     def export_chat(self):
         if not self.messages:
@@ -944,25 +1229,142 @@ class MainWindow(QMainWindow):
 
     # --------------------------------------------------------- attachments
     def attach_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "Attach code files")
-        for p in paths:
-            path = Path(p)
-            if path.stat().st_size > MAX_ATTACH_BYTES:
-                QMessageBox.warning(self, "File too large",
-                                    f"{path.name} is over {MAX_ATTACH_BYTES // 1000} KB. "
-                                    "Attach a smaller file or paste the relevant part.")
-                continue
-            if path not in self.attachments:
-                self.attachments.append(path)
-        self._update_attach_label()
+        start = str(self.qs.value("attach_dir", "") or Path.home())
+        paths, _ = QFileDialog.getOpenFileNames(self, "Attach files", start, FILTER)
+        if paths:
+            self.qs.setValue("attach_dir", str(Path(paths[0]).parent))
+            self.attach_paths([Path(p) for p in paths])
 
-    def _update_attach_label(self):
-        if self.attachments:
-            self.attach_label.setText("Attached: " + ", ".join(p.name for p in self.attachments)
-                                      + ". Sent with your next message.")
-            self.attach_label.setVisible(True)
-        else:
-            self.attach_label.setVisible(False)
+    def attach_paths(self, paths: list[Path]):
+        """Small text files are pasted into the next message. Everything else is read as a
+        document that stays with the chat, so a long one can be searched instead of cut off."""
+        to_read = []
+        for path in paths:
+            if not path.is_file():
+                self.status_label.setText(f"{path.name} is a folder. Open it as a project instead (Ctrl+Shift+O).")
+                continue
+            ext, size = path.suffix.lower(), path.stat().st_size
+            small = size <= MAX_ATTACH_BYTES and size / 3.5 < self.num_ctx() * 0.4
+            if ext in DOCUMENTS or ext in OLD_OFFICE or not small or b"\0" in path.read_bytes()[:4096]:
+                if all(d.path != str(path) for d in self.docs):
+                    to_read.append(path)
+            elif path not in self.attachments:
+                self.attachments.append(path)
+        if to_read:
+            if self.read_worker and self.read_worker.isRunning():
+                self.read_worker.paths += to_read       # the loop picks them up
+            else:
+                self.read_worker = w = ReadWorker(to_read)
+                w.read.connect(lambda doc, w=w: self._on_read(w, doc))
+                w.problem.connect(lambda text, w=w: self._on_read_problem(w, text))
+                w.progress.connect(lambda text, w=w: self._on_reading(w, text))
+                w.finished.connect(lambda w=w: w.start() if w.paths and not w.stopped else self._on_reading(w, ""))
+                self.reading = f"Reading {to_read[0].name}"
+                w.start()
+        self.show_page(self.chat_page)
+        self._show_docs()
+        self.input.setFocus()
+
+    def _on_reading(self, worker, text: str):
+        if worker is not self.read_worker:
+            return
+        self.reading = text
+        self._show_docs()
+        if not text and self.waiting_to_send:
+            self.waiting_to_send = False
+            self.send()
+
+    def _on_read(self, worker, doc: Document):
+        if worker is not self.read_worker:
+            return
+        self.docs.append(doc)
+        if doc.note:
+            self.status_label.setText(doc.note)
+
+    def _on_read_problem(self, worker, text: str):
+        if worker is self.read_worker:
+            self.waiting_to_send = False
+            QMessageBox.information(self, "Couldn't read this file", text)
+
+    def _stop_reading(self):
+        if self.read_worker:
+            self.read_worker.stopped = True
+            # Qt needs a thread object to stay alive until the thread has finished
+            self._old_readers = [w for w in self._old_readers + [self.read_worker] if w.isRunning()]
+            self.read_worker = None
+        self.reading, self.waiting_to_send = "", False
+
+    @staticmethod
+    def _document(row: dict) -> Document:
+        ext = Path(row["name"]).suffix.lower()
+        kind = "page" if ext == ".pdf" else "slide" if ext == ".pptx" else "text"
+        return Document(row["name"], row["pages"], row["path"], kind, id=row["id"])
+
+    def _show_docs(self):
+        self.doc_bar.show_items(self.docs, self.attachments, self.reading, quick=not self.messages or
+                                any(not d.id for d in self.docs))
+
+    def remove_document(self, i: int):
+        if self._busy() or i >= len(self.docs):
+            return
+        doc = self.docs.pop(i)
+        if doc.id:
+            self.db.delete_document(doc.id)
+        self._show_docs()
+
+    def remove_file(self, i: int):
+        if i < len(self.attachments):
+            self.attachments.pop(i)
+        self._show_docs()
+
+    def _doc_action(self, key: str):
+        if key == "text":
+            self.save_document_text()
+        elif not self._busy():
+            self.input.setPlainText(QUICK[key])
+            self.send()
+
+    def save_document_text(self):
+        """The exact words of the documents, straight from the files."""
+        name = Path(self.docs[0].name).stem if len(self.docs) == 1 else "documents"
+        path, _ = QFileDialog.getSaveFileName(self, "Save the text", str(self._files_dir() / f"{name}.txt"), "Text (*.txt)")
+        if path:
+            text = "\n\n".join((f"===== {d.name} =====\n\n" if len(self.docs) > 1 else "") + d.text() for d in self.docs)
+            Path(path).write_text(text + "\n", encoding="utf-8")
+            self.status_label.setText(f"Saved {sum(d.words for d in self.docs):,} words to {path}")
+
+    def dragEnterEvent(self, e):
+        if any(u.isLocalFile() for u in e.mimeData().urls()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.attach_paths([Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()])
+        e.acceptProposedAction()
+
+    # ------------------------------------------------------- saving answers
+    @staticmethod
+    def _files_dir() -> Path:
+        """Where the files Plevel makes go: Documents/Plevel."""
+        docs = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+        folder = Path(docs or Path.home()) / "Plevel"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return Path.home()
+        return folder
+
+    def save_answer(self, kind: str, text: str):
+        ext, what, _ = FORMATS[kind]
+        chat = self.db.get_chat(self.chat_id) if self.chat_id else None
+        name = file_name(title_of(text, chat["title"].rstrip("…") if chat else what))
+        path, _ = QFileDialog.getSaveFileName(self, "Save answer", str(self._files_dir() / (name + ext)), f"{what} (*{ext})")
+        if not path:
+            return
+        path = path if path.endswith(ext) else path + ext
+        self.save_task = Task(lambda _: save_as(kind, text, path))
+        self.save_task.done.connect(lambda _: self.status_label.setText(f"Saved to {path}"))
+        self.save_task.failed.connect(lambda err: QMessageBox.warning(self, "Couldn't save", err))
+        self.save_task.start()
 
     def _read_attachments(self) -> str:
         blocks = []
@@ -999,17 +1401,26 @@ class MainWindow(QMainWindow):
 
     def send(self):
         text = self.input.toPlainText().strip()
+        if self.reading:
+            self.waiting_to_send = True
+            self.status_label.setText("Sending as soon as the document has been read")
+            return
+        new_docs = [d for d in self.docs if not d.id]
+        if not text and new_docs:
+            text = QUICK["summary"]
         files = self._read_attachments()
         if not text and not files:
             return
-        model = self.model_combo.currentText()
+        model = self.model_combo.currentText() if self.mode == "solo" else self.lead
         if not model:
             QMessageBox.warning(self, "No model", self.ollama_error or "No model selected yet.")
             return
         content = (text + "\n\n" + files).strip() if files else text
 
         if self.chat_id is None:
-            first = (text or self.attachments[0].name).splitlines()[0]
+            source = text if text and text not in QUICK.values() else (
+                new_docs[0].name if new_docs else text or self.attachments[0].name)
+            first = source.splitlines()[0]
             title = first[:40]
             if len(first) > 40 and " " in title:
                 title = title.rsplit(" ", 1)[0] + "…"      # never cut a word in half
@@ -1018,11 +1429,18 @@ class MainWindow(QMainWindow):
                 project=str(self.project.root) if self.project else "")
             self.reload_chat_list()
             self._update_title()
-        self.db.add_message(self.chat_id, "user", content)
+        for d in new_docs:
+            d.id = self.db.add_document(self.chat_id, d.name, d.path, d.pages)
+        meta = {"files": [d.name for d in new_docs]} if new_docs else {}
+        if self.make != "chat":
+            meta["make"] = self.make            # so that "Try again" makes the same kind of thing
+        self.db.add_message(self.chat_id, "user", content, meta)
         self.messages.append(("user", content))
+        if meta:
+            self.extras[len(self.messages) - 1] = meta
         self.input.clear()
         self.attachments = []
-        self._update_attach_label()
+        self._show_docs()
         self._start_generation(model)
 
     def regenerate(self):
@@ -1030,10 +1448,15 @@ class MainWindow(QMainWindow):
             return
         if self.messages[-1][0] == "assistant":
             self.messages.pop()
+            self.extras.pop(len(self.messages), None)
             self.db.delete_last_message(self.chat_id)
         if not self.messages or self.messages[-1][0] != "user":
             return
-        self._start_generation(self.model_combo.currentText())
+        self._start_generation(self.model_combo.currentText() if self.mode == "solo" else self.lead)
+
+    def _own_system(self) -> bool:
+        """Did the user write instructions for this chat, or are they the ones Plevel starts with?"""
+        return self.system_edit.toPlainText().strip() not in ("", DEFAULT_SYSTEM_PROMPT)
 
     def _start_generation(self, model: str):
         self.streaming_text = ""
@@ -1042,14 +1465,69 @@ class MainWindow(QMainWindow):
         self.t_start = time.time()
         self._cancel_prepare = False
         self.pending_model = model
+        self.live_steps, self.job_meta = [], None
+        self._thought = 0
         self._set_generating(True)
+        make = self.extras.get(len(self.messages) - 1, {}).get("make", "chat")
+        self.set_make("chat")                   # a document is asked for once, not for every message after it
+        if self.docs or make != "chat" or self.web_btn.isChecked() or self.mode != "solo":
+            self._start_job(model, make)
+            return
         self.status_label.setText("Reading your project" if self.project else "")
-        self.prepare_worker = PrepareWorker(
-            self.project, self.system_edit.toPlainText(), list(self.messages), self.num_ctx())
+        info = self.models.get(model)
+        system = instructions(info, self.system_edit.toPlainText(), self._own_system())
+        length = LENGTH[self.length_switch.value()]
+        self.prepare_worker = PrepareWorker(self.project, f"{system}\n\n{length}".strip(), list(self.messages),
+                                            self._options(model)["num_ctx"])
         self.prepare_worker.ready.connect(self._on_prepared)
         self.prepare_worker.failed.connect(self._on_prepare_failed)
         self.prepare_worker.start()
         self._render(scroll_bottom=True)
+
+    def _options(self, model: str) -> dict:
+        """The sliders, unless the model brings its own settings."""
+        info = self.models.get(model)
+        return {"temperature": self.temperature(), "num_ctx": self.num_ctx(), **(info.options if info else {})}
+
+    def _start_job(self, model: str, make: str):
+        """Documents, web, files to make, or several models: see jobs.py."""
+        own = self._own_system()
+        coding = not self.docs and make == "chat" and not self.web_btn.isChecked()
+        job = Job(
+            question=self.messages[-1][1], history=self.messages[:-1], lead=model,
+            team=self._team() if self.mode != "solo" else [], mode=self.mode, make=make,
+            web=self.web_btn.isChecked(), docs=list(self.docs), project=self.project,
+            system=self.system_edit.toPlainText() if own or coding else GENERAL_PROMPT, own_system=own,
+            length=self.length_switch.value(), num_ctx=self.num_ctx(), temperature=self.temperature(),
+            models=dict(self.models), out_dir=self._files_dir())
+        self.worker = JobWorker(job, self.host)
+        self.worker.token.connect(self._on_token)
+        self.worker.step.connect(self._on_step)
+        self.worker.result.connect(self._on_result)
+        self.worker.finished_ok.connect(self._on_finished)
+        self.worker.failed.connect(self._on_failed)
+        self.worker.start()
+        self.status_label.setText("")
+        self._render(scroll_bottom=True)
+
+    def _on_step(self, i: int, step: dict):
+        while len(self.live_steps) <= i:
+            self.live_steps.append(step)
+        self.live_steps[i] = step
+        if step["state"] == "run":
+            who = self.models[step["model"]].label if step["model"] in self.models else ""
+            self.status_label.setText(f"{step['title']}{f', {who}' if who else ''}"[:140])
+        if not self._render_timer.isActive():
+            self._render_timer.start()
+
+    def _on_result(self, meta: dict):
+        self.job_meta = meta
+
+    def _on_thinking(self, piece: str):
+        """Some models reason silently first. Show that something is happening."""
+        self._thought += len(piece.split())
+        if not self.streaming_text:
+            self.status_label.setText(f"Thinking it over, {self._thought:,} words so far")
 
     def _on_prepared(self, msgs: list, info: dict):
         if self._cancel_prepare:
@@ -1060,8 +1538,8 @@ class MainWindow(QMainWindow):
             return
         self.last_info = info
         self._update_context_label()
-        options = {"temperature": self.temperature(), "num_ctx": self.num_ctx()}
-        self.worker = ChatWorker(self.pending_model, msgs, options, self.host)
+        self.worker = ChatWorker(self.pending_model, msgs, self._options(self.pending_model), self.host)
+        self.worker.thinking.connect(self._on_thinking)
         self.worker.token.connect(self._on_token)
         self.worker.finished_ok.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
@@ -1079,7 +1557,8 @@ class MainWindow(QMainWindow):
         self.send_btn.set_icon("square" if on else "arrow-up", "Stop (Esc)" if on else "Send (Enter)")
         self.send_btn.setEnabled(True)
         self.regen_action.setEnabled(not on)
-        self.model_combo.setEnabled(not on)
+        for w in (self.model_combo, self.mode_btn, self.make_btn, self.web_btn):
+            w.setEnabled(not on)
         self.speed_trace.setVisible(False)
         if on:
             self.speed, self._token_times = [], []
@@ -1117,25 +1596,38 @@ class MainWindow(QMainWindow):
         elapsed = max(time.time() - self.t_start, 0.001)
         tps = self.token_count / elapsed
         self.streaming_text = None
+        meta, self.job_meta, self.live_steps = self.job_meta, None, []
         if full.strip():
+            meta = meta or {"model": self.pending_model}
+            if meta.get("model") in self.models:
+                meta["model"] = self.models[meta["model"]].label
+            self.extras[len(self.messages)] = meta
             self.messages.append(("assistant", full))
             if self.chat_id is not None:
-                self.db.add_message(self.chat_id, "assistant", full)
+                self.db.add_message(self.chat_id, "assistant", full, meta)
         self._set_generating(False)
-        self.status_label.setText(
-            f"{self.token_count} tokens in {elapsed:.1f} s, {tps:.1f} per second")
+        if meta and meta.get("steps"):
+            self.status_label.setText(f"Done in {seconds(elapsed)}" + (
+                ". The answer reached its length limit; ask it to continue." if meta.get("cut") else ""))
+            if not self.isActiveWindow():
+                QApplication.alert(self)        # these can take minutes, so say when it is ready
+        else:
+            self.status_label.setText(
+                f"{self.token_count} tokens in {elapsed:.1f} s, {tps:.1f} per second")
+        self._show_docs()
         self._render()
         self.reload_chat_list()
         self.reply_done.emit(full, tps, self.pending_model)
         if (self.auto_title_action.isChecked() and len(self.messages) == 2
                 and self.chat_id is not None):
-            self.title_worker = TitleWorker(self.model_combo.currentText(), self.messages[0][1], self.host)
+            self.title_worker = TitleWorker(self.model_combo.currentText(), self.messages[0][1], self.host,
+                                            self._options(self.model_combo.currentText())["num_ctx"])
             cid = self.chat_id
             self.title_worker.title.connect(lambda t, cid=cid: self._set_title(cid, t))
             self.title_worker.start()
 
     def _set_title(self, chat_id: int, title: str):
-        self.db.update_chat(chat_id, title=title)
+        self.db.rename_chat(chat_id, title)
         self.reload_chat_list()
         if chat_id == self.chat_id:
             self._update_title()
@@ -1145,6 +1637,7 @@ class MainWindow(QMainWindow):
         self.ollama_error = f"Request failed: {err}"
         if not self.streaming_text:
             self.streaming_text = None
+            self.live_steps, self.job_meta = [], None
             self._set_generating(False)
             self._render()
             self.reply_done.emit("", 0.0, self.pending_model)
@@ -1166,7 +1659,7 @@ class MainWindow(QMainWindow):
             return
         self.project = Project(p)
         self.last_info = None
-        self.project_btn.setText(f"Project: {self.project.name}")
+        self._fit_composer()
         self.project_btn.setToolTip(str(self.project.root))
         if persist and self.chat_id is not None:
             self.db.update_chat(self.chat_id, project=str(self.project.root))
@@ -1202,7 +1695,7 @@ class MainWindow(QMainWindow):
     def _drop_project(self):
         self.project = None
         self.last_info = None
-        self.project_btn.setText("Project: none")
+        self._fit_composer()
         self.project_btn.setToolTip("Give the model your code")
         self._update_context_label()
 
@@ -1273,6 +1766,7 @@ class MainWindow(QMainWindow):
     def _render(self, scroll_bottom: bool = False):
         err = self.ollama_error if self.streaming_text is None else None
         self.chat.sync(self.messages, self.streaming_text,
-                       self.model_combo.currentText() or "assistant", error=err)
+                       (self.pending_model if self.streaming_text is not None else "")
+                       or self.model_combo.currentText() or "assistant", error=err, extras=self.extras, steps=self.live_steps)
         if scroll_bottom:
             self.chat.scroll_to_bottom()

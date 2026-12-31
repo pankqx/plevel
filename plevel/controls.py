@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen
-from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import QAbstractButton, QLabel, QSizePolicy, QWidget
 
 from . import icons, motion, theme
 
@@ -13,6 +13,24 @@ def mix(a: str, b: str, k: float) -> QColor:
     """Blend two colours: k=0 gives a, k=1 gives b."""
     x, y = QColor(a), QColor(b)
     return QColor.fromRgbF(*(p + (q - p) * k for p, q in zip(x.getRgbF()[:3], y.getRgbF()[:3])))
+
+
+class ElidedLabel(QLabel):
+    """One line of text that ends in "…" when there is no room, instead of pushing things away."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(40, super().minimumSizeHint().height())
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        r = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, r.width())
+        p.setPen(self.palette().windowText().color())
+        p.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, text)
 
 
 class IconButton(QAbstractButton):
@@ -28,6 +46,7 @@ class IconButton(QAbstractButton):
         self.icon_name, self.kind, self.box, self.on = icon, kind, size, on
         self.flush = flush
         self.menu_mark = False              # a small chevron after the text
+        self.lit = False                    # drawn like a checked button: this choice is in effect
         self.setText(text)
         self.setToolTip(tip)
         self.setAccessibleName(text or tip)
@@ -79,7 +98,7 @@ class IconButton(QAbstractButton):
         if self.kind == "solid":
             fill = mix(theme.ACCENT, theme.ACCENT_HOVER, k) if self.isEnabled() else QColor(theme.SURFACE3)
             ink = theme.ON_ACCENT if self.isEnabled() else theme.SUBTLE
-        elif self.isChecked():
+        elif self.isChecked() or self.lit:
             fill, ink = QColor(theme.ACCENT_SOFT), theme.LINK
         else:
             base = getattr(theme, self.on)
@@ -118,6 +137,9 @@ class Segmented(QWidget):
         self.setFocusPolicy(Qt.TabFocus)
         self.pos_ = motion.Glide(self, 0.0, motion.NORMAL)
 
+    def value(self) -> str:
+        return self.options[self.index][0]
+
     def set_value(self, value: str):
         self.index = next((i for i, o in enumerate(self.options) if o[0] == value), 0)
         self.setAccessibleName(self.options[self.index][1])
@@ -153,7 +175,9 @@ class Segmented(QWidget):
         for i, (_, label, icon) in enumerate(self.options):
             ink = theme.TEXT if i == self.index else theme.MUTED
             tw = p.fontMetrics().horizontalAdvance(label)
-            x = i * w + (w - tw - 21) / 2
-            icons.paint(p, icon, x, 11, 16, ink)
+            pad = 21 if icon else 0
+            x = i * w + (w - tw - pad) / 2
+            if icon:
+                icons.paint(p, icon, x, 11, 16, ink)
             p.setPen(QColor(ink))
-            p.drawText(QRectF(x + 21, 0, w, self.height()), Qt.AlignLeft | Qt.AlignVCenter, label)
+            p.drawText(QRectF(x + pad, 0, w, self.height()), Qt.AlignLeft | Qt.AlignVCenter, label)

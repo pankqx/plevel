@@ -7,19 +7,22 @@ re-renders the piece that is changing.
 
 from __future__ import annotations
 
+import html
 import math
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontMetricsF, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QSizePolicy,
+    QAbstractButton, QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy,
     QStackedLayout, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from . import icons, motion, theme
-from .controls import IconButton, mix
+from .controls import ElidedLabel, IconButton, mix
 from .gauges import Vial
+from .job_view import FileCard, StepList
 from .render import highlight_html, md_to_html, split_segments, suggest_filename
 
 
@@ -179,6 +182,21 @@ class DocCard(_CardBase):
         self.body.setHtml(md_to_html(text, caret_html() if caret else ""))
 
 
+def link_sources(text: str, links: dict[int, str]) -> str:
+    """Make [1] and [2, 3] open their web page. Code is left alone."""
+    if not links:
+        return text
+
+    def one(m):
+        nums = [int(n) for n in re.findall(r"\d+", m.group(0))]
+        if not all(n in links for n in nums):
+            return m.group(0)
+        return " ".join(f'<a href="{html.escape(links[n], quote=True)}">[{n}]</a>' for n in nums)
+
+    parts = re.split(r"(`[^`]*`)", text)
+    return "".join(p if p.startswith("`") else re.sub(r"\[\d+(?:\s*,\s*\d+)*\](?!\()", one, p) for p in parts)
+
+
 # ------------------------------------------------------------- segments
 class SegmentView(QWidget):
     """Shows one message body as a stack of prose / code / document widgets."""
@@ -195,13 +213,14 @@ class SegmentView(QWidget):
         self.widgets: list[QWidget] = []
         self.kinds: list[str] = []
         self.keys: list[tuple | None] = []
+        self.links: dict[int, str] = {}         # source number -> web address
 
     def update_text(self, text: str, caret: bool = False):
         segs = split_segments(text)
         for i, seg in enumerate(segs):
             last = i == len(segs) - 1
             car = caret and last
-            key = (seg.kind, seg.body, seg.lang, car)
+            key = (seg.kind, seg.body, seg.lang, car, len(self.links))
             if i < len(self.widgets) and self.kinds[i] == seg.kind:
                 if self.keys[i] != key:
                     self._apply(self.widgets[i], seg, car)
@@ -223,14 +242,13 @@ class SegmentView(QWidget):
             return DocCard(self.user_text, self.base_px)
         return AutoBrowser(0, self.css)
 
-    @staticmethod
-    def _apply(w: QWidget, seg, caret: bool):
+    def _apply(self, w: QWidget, seg, caret: bool):
         if seg.kind == "code":
             w.set_code(seg.body, seg.lang)
         elif seg.kind == "doc":
             w.set_doc(seg.body, caret)
         else:
-            w.setHtml(md_to_html(seg.body, caret_html() if caret else ""))
+            w.setHtml(md_to_html(link_sources(seg.body, self.links), caret_html() if caret else ""))
 
     def _truncate(self, n: int):
         while len(self.widgets) > n:
@@ -247,9 +265,10 @@ class SegmentView(QWidget):
 
 # ------------------------------------------------------------- messages
 class UserMessage(QWidget):
-    def __init__(self, text: str, base_px: int = 15, parent=None):
+    def __init__(self, text: str, base_px: int = 15, parent=None, meta: dict | None = None):
         super().__init__(parent)
         self.raw = text
+        self.files = ", ".join((meta or {}).get("files") or [])
         self.has_code = "```" in text
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -260,6 +279,17 @@ class UserMessage(QWidget):
         bl.setContentsMargins(16, 10, 16, 4)   # the line height adds space below
         self.view = SegmentView(user_text=text, code_max_height=240, base_px=base_px)
         bl.addWidget(self.view)
+        if self.files:
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 0, 0, 8)
+            line.setSpacing(7)
+            pic = QLabel()
+            pic.setPixmap(icons.pixmap("file-text", theme.MUTED, 15, 2.0))
+            line.addWidget(pic)
+            name = ElidedLabel(self.files)
+            name.setObjectName("tiny")
+            line.addWidget(name, 1)
+            bl.addLayout(line)
         row.addWidget(self.bubble)
         self.view.update_text(text)
         self.base_px = base_px
@@ -275,6 +305,8 @@ class UserMessage(QWidget):
         else:
             fm = QFontMetricsF(theme.font(self.base_px))
             longest = max((fm.horizontalAdvance(line) for line in self.raw.split("\n")), default=40)
+            if self.files:
+                longest = max(longest, QFontMetricsF(theme.font(12)).horizontalAdvance(self.files) + 28)
             w = min(max_w, math.ceil(longest) + 32 + 6)
         self.bubble.setFixedWidth(max(w, 60))
 
@@ -304,6 +336,7 @@ class Waiting(QWidget):
 
 class AssistantMessage(QWidget):
     regenerate_requested = Signal()
+    save_requested = Signal(str, str)       # format, text
 
     def __init__(self, model: str, user_text: str = "", base_px: int = 15, parent=None):
         super().__init__(parent)
@@ -311,10 +344,17 @@ class AssistantMessage(QWidget):
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(8)
+        self.steps = StepList()
+        col.addWidget(self.steps)
         self.waiting = Waiting()
         col.addWidget(self.waiting)
         self.view = SegmentView(user_text=user_text, base_px=base_px)
         col.addWidget(self.view)
+        self.sources = AutoBrowser(0, theme.document_css(13))
+        self.sources.hide()
+        col.addWidget(self.sources)
+        self.file_card = FileCard()
+        col.addWidget(self.file_card)
 
         self.actions = QWidget()
         al = QHBoxLayout(self.actions)
@@ -323,9 +363,12 @@ class AssistantMessage(QWidget):
         self.copy_btn = CopyButton("Copy", lambda: self.raw, "Copy the whole answer", flush=True)
         self.regen_btn = IconButton("rotate-ccw", "Ask again with the same question", "Try again", size=30, flush=True)
         self.regen_btn.clicked.connect(self.regenerate_requested)
-        self.name = QLabel(model)
+        self.save_btn = IconButton("download", "Save this answer as a file", "Save as", size=30, flush=True)
+        self.save_btn.clicked.connect(self._save_menu)
+        self.name = ElidedLabel(model)
         self.name.setObjectName("tiny")
         al.addWidget(self.copy_btn)
+        al.addWidget(self.save_btn)
         al.addWidget(self.regen_btn)
         al.addStretch(1)
         al.addWidget(self.name)
@@ -333,10 +376,34 @@ class AssistantMessage(QWidget):
         self.actions.setVisible(False)
         self.waiting.setVisible(False)
 
+    def _save_menu(self):
+        menu = QMenu(self)
+        for kind, label in (("word", "Word document (.docx)"), ("slides", "Presentation (.pptx)"),
+                            ("pdf", "PDF"), ("markdown", "Markdown (.md)")):
+            menu.addAction(label, lambda k=kind: self.save_requested.emit(k, self.raw))
+        menu.popup(self.save_btn.mapToGlobal(self.save_btn.rect().bottomLeft()))
+
+    def set_meta(self, meta: dict | None, live: bool = False):
+        """How the answer was made: its steps, its sources and the file that came out."""
+        meta = meta or {}
+        self.steps.show_steps(meta.get("steps") or [], live)
+        if live:
+            return
+        if meta.get("by") or meta.get("model"):
+            self.name.setText(meta.get("by") or meta["model"])
+        sources = meta.get("sources") or []
+        self.view.links = {i: s["url"] for i, s in enumerate(sources, 1)}
+        if sources:
+            rows = "".join(f'<p style="margin-bottom:3px;">[{i}] <a href="{html.escape(s["url"], quote=True)}">'
+                           f'{html.escape(s["title"][:110])}</a></p>' for i, s in enumerate(sources, 1))
+            self.sources.setHtml(f"<p style='margin-bottom:4px;'><b>Sources</b></p>{rows}")
+        self.sources.setVisible(bool(sources))
+        self.file_card.show_file(meta.get("file"))
+
     def set_text(self, text: str, streaming: bool):
         self.raw = text
         self.view.update_text(text, caret=streaming)
-        wait = streaming and not text.strip()
+        wait = streaming and not text.strip() and not self.steps.steps
         if wait != self.waiting.isVisibleTo(self):
             self.waiting.setVisible(wait)
         self.actions.setVisible(not streaming and bool(text.strip()))
@@ -400,19 +467,18 @@ class StarterRow(QAbstractButton):
 
 
 SUGGESTIONS = [
-    ("Explain an error", "Paste a traceback and get the cause and the fix", "bug", "cpu",
-     "Explain this error and how to fix it:\n\n"),
-    ("Review my code", "Bugs, risks and cleaner alternatives", "scan-search", "gpu",
-     "Review this code for bugs and improvements:\n\n```\n\n```"),
-    ("Write a function", "Describe it in a sentence, get working code", "code-xml", "ram",
-     "Write a Python function that "),
-    ("Fix my git mess", "Exact commands, with a warning before anything risky", "git-branch", "vram",
-     "I made a mistake in git. Give me the exact commands to "),
+    ("Read a document", "Summarise a PDF or ask it questions", "book-open", "gpu", "", "file"),
+    ("Write a Word document", "Say what it is about, get a finished .docx", "file-text", "ram",
+     "Write a short document about ", "word"),
+    ("Make a presentation", "An outline becomes real slides, with speaker notes", "presentation", "vram",
+     "Make a presentation about ", "slides"),
+    ("Fix or write code", "Paste an error, or describe the function you need", "code-xml", "cpu",
+     "Explain this error and how to fix it:\n\n", "chat"),
 ]
 
 
 class WelcomePage(QWidget):
-    prompt_chosen = Signal(str)
+    prompt_chosen = Signal(str, str)
     testdrive_requested = Signal()
 
     def __init__(self, parent=None):
@@ -441,15 +507,15 @@ class WelcomePage(QWidget):
         title.setContentsMargins(12, 0, 0, 0)
         lay.addWidget(title)
         lay.addSpacing(6)
-        tag = QLabel("Everything you type stays on this laptop, even offline.")
+        tag = QLabel("Everything stays on this laptop unless you switch Web on.")
         tag.setObjectName("muted")
         tag.setStyleSheet("font-size: 15px;")
         tag.setContentsMargins(12, 0, 0, 0)
         lay.addWidget(tag)
         lay.addSpacing(24)
-        for name, sub, icon, colour, prompt in SUGGESTIONS:
+        for name, sub, icon, colour, prompt, kind in SUGGESTIONS:
             r = StarterRow(name, sub, icon, colour)
-            r.clicked.connect(lambda _=False, t=prompt: self.prompt_chosen.emit(t))
+            r.clicked.connect(lambda _=False, t=prompt, k=kind: self.prompt_chosen.emit(t, k))
             lay.addWidget(r)
         lay.addSpacing(12)
         td = IconButton("flask-conical", "Eight graded tasks that show what each model can do",
@@ -475,8 +541,9 @@ class WelcomePage(QWidget):
 
 # ------------------------------------------------------------- chat view
 class ChatView(QWidget):
-    prompt_chosen = Signal(str)
+    prompt_chosen = Signal(str, str)        # text, what kind of answer ("chat", "word", "slides", "file")
     regenerate_requested = Signal()
+    save_requested = Signal(str, str)
     testdrive_requested = Signal()
 
     def __init__(self, base_px: int = 15, parent=None):
@@ -488,6 +555,8 @@ class ChatView(QWidget):
         self._stick = True
         self._last: tuple = ([], None, "")
         self._error: str | None = None
+        self._extras: dict[int, dict] = {}
+        self._steps: list[dict] = []
 
         self.stack = QStackedLayout(self)
         self.welcome = WelcomePage()
@@ -548,7 +617,7 @@ class ChatView(QWidget):
             self._remove(self.stream)
             self.stream = None
         msgs, streaming, model = self._last
-        self.sync(msgs, streaming, model, self._error, animate=False)
+        self.sync(msgs, streaming, model, self._error, False, self._extras, self._steps)
 
     def _remove(self, w: QWidget):
         self.col_lay.removeWidget(w)
@@ -563,15 +632,26 @@ class ChatView(QWidget):
 
     def _make_message(self, role: str, content: str, model: str, messages, idx: int) -> QWidget:
         if role == "user":
-            return UserMessage(content, self.base_px)
-        w = AssistantMessage(model, self._last_user_text(messages, idx), self.base_px)
-        w.regenerate_requested.connect(self.regenerate_requested)
+            return UserMessage(content, self.base_px, meta=self._extras.get(idx))
+        w = self._make_answer(model, self._last_user_text(messages, idx))
+        w.set_meta(self._extras.get(idx))
         w.set_text(content, False)
         return w
 
+    def _make_answer(self, model: str, user_text: str) -> AssistantMessage:
+        w = AssistantMessage(model, user_text, self.base_px)
+        w.regenerate_requested.connect(self.regenerate_requested)
+        w.save_requested.connect(self.save_requested)
+        return w
+
     def sync(self, messages: list[tuple[str, str]], streaming: str | None, model: str,
-             error: str | None = None, animate: bool = True):
+             error: str | None = None, animate: bool = True, extras: dict[int, dict] | None = None,
+             steps: list[dict] | None = None):
+        """`extras` holds how a message was made, by its position. `steps` are those of the
+        answer being written now."""
         self._last = (list(messages), streaming, model)
+        self._extras = dict(extras or {})
+        self._steps = steps or []
         self._error = error
         # how much of what is on screen still matches
         n_ok = 0
@@ -593,6 +673,7 @@ class ChatView(QWidget):
         if promote:
             w = self.stream
             self.stream = None
+            w.set_meta(self._extras.get(len(messages) - 1))
             w.set_text(messages[-1][1], False)
             self.items.append(("assistant", messages[-1][1], w))
             self.col_lay.insertWidget(len(self.items) - 1, w)
@@ -610,11 +691,11 @@ class ChatView(QWidget):
 
         if streaming is not None:
             if self.stream is None:
-                self.stream = AssistantMessage(model, self._last_user_text(messages, len(messages)), self.base_px)
-                self.stream.regenerate_requested.connect(self.regenerate_requested)
+                self.stream = self._make_answer(model, self._last_user_text(messages, len(messages)))
                 if animate:
                     motion.fade_in(self.stream)
             self.col_lay.insertWidget(len(self.items), self.stream)
+            self.stream.set_meta({"steps": self._steps}, live=True)
             self.stream.set_text(streaming, True)
 
         if self.error_card is not None and not error:

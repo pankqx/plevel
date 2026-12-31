@@ -1,7 +1,8 @@
-"""SQLite storage for chats and messages."""
+"""SQLite storage for chats, messages and the documents attached to them."""
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import time
@@ -32,6 +33,15 @@ CREATE TABLE IF NOT EXISTS messages (
     created REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, id);
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL,
+    created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_documents_chat ON documents(chat_id, id);
 """
 
 
@@ -45,6 +55,9 @@ class Database:
         cols = [r["name"] for r in self.conn.execute("PRAGMA table_info(chats)")]
         if "project" not in cols:  # migrate older databases
             self.conn.execute("ALTER TABLE chats ADD COLUMN project TEXT NOT NULL DEFAULT ''")
+        cols = [r["name"] for r in self.conn.execute("PRAGMA table_info(messages)")]
+        if "meta" not in cols:     # how an answer was made: steps, sources, files (JSON)
+            self.conn.execute("ALTER TABLE messages ADD COLUMN meta TEXT NOT NULL DEFAULT ''")
         self.conn.commit()
 
     # ---- chats -------------------------------------------------------
@@ -86,16 +99,21 @@ class Database:
         )
         self.conn.commit()
 
+    def rename_chat(self, chat_id: int, title: str) -> None:
+        """Change only the name. The chat keeps its place in the list."""
+        self.conn.execute("UPDATE chats SET title = ? WHERE id = ?", (title, chat_id))
+        self.conn.commit()
+
     def delete_chat(self, chat_id: int) -> None:
         self.conn.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
         self.conn.commit()
 
     # ---- messages ----------------------------------------------------
-    def add_message(self, chat_id: int, role: str, content: str) -> int:
+    def add_message(self, chat_id: int, role: str, content: str, meta: dict | None = None) -> int:
         now = time.time()
         cur = self.conn.execute(
-            "INSERT INTO messages (chat_id, role, content, created) VALUES (?,?,?,?)",
-            (chat_id, role, content, now),
+            "INSERT INTO messages (chat_id, role, content, created, meta) VALUES (?,?,?,?,?)",
+            (chat_id, role, content, now, json.dumps(meta) if meta else ""),
         )
         self.conn.execute("UPDATE chats SET updated = ? WHERE id = ?", (now, chat_id))
         self.conn.commit()
@@ -111,6 +129,26 @@ class Database:
             "DELETE FROM messages WHERE id = (SELECT MAX(id) FROM messages WHERE chat_id = ?)",
             (chat_id,),
         )
+        self.conn.commit()
+
+    # ---- documents ---------------------------------------------------
+    def add_document(self, chat_id: int, name: str, path: str, pages: list[str]) -> int:
+        """Keep a document's text with its chat, so later questions can still use it."""
+        cur = self.conn.execute(
+            "INSERT INTO documents (chat_id, name, path, body, created) VALUES (?,?,?,?,?)",
+            (chat_id, name, path, json.dumps(pages), time.time()),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def get_documents(self, chat_id: int) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM documents WHERE chat_id = ? ORDER BY id", (chat_id,)).fetchall()
+        return [{"id": r["id"], "name": r["name"], "path": r["path"], "pages": json.loads(r["body"])}
+                for r in rows]
+
+    def delete_document(self, doc_id: int) -> None:
+        self.conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
         self.conn.commit()
 
     def close(self) -> None:
