@@ -180,8 +180,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write((json.dumps(line) + "\n").encode())
                 self.wfile.flush()
                 time.sleep(self.delay)
-            self.wfile.write((json.dumps({"model": body["model"], "done": True,
-                                          "message": {"role": "assistant", "content": ""}}) + "\n").encode())
+            read = sum(len(m["content"]) for m in body["messages"]) // 4
+            self.wfile.write((json.dumps({"model": body["model"], "done": True, "message": {"role": "assistant", "content": ""},
+                                          "load_duration": int(Handler.hang * 1e9), "prompt_eval_count": read,
+                                          "prompt_eval_duration": int(max(read, 1) * 2e6), "eval_count": len(words),
+                                          "eval_duration": int(len(words) * max(self.delay, 0.001) * 1e9)}) + "\n").encode())
         except (BrokenPipeError, ConnectionResetError):
             pass
 

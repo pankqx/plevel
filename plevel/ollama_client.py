@@ -14,6 +14,7 @@ import json
 import os
 import re
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +22,8 @@ from dataclasses import dataclass, field
 
 import ollama
 from PySide6.QtCore import QThread, Signal
+
+from .progress import Progress
 
 DEFAULT_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 if not DEFAULT_HOST.startswith("http"):
@@ -88,6 +91,7 @@ class Call:
         self.on_think = on_think
         self.cancelled = False
         self.cut = False                # the answer stopped at num_predict, not at its natural end
+        self.stats: dict = {}           # seconds and tokens, as the server measured them
         self._sock: socket.socket | None = None
 
     def cancel(self) -> None:
@@ -163,6 +167,10 @@ class Call:
         if d.get("error"):
             raise ModelError(str(d["error"]))
         self.cut = self.cut or d.get("done_reason") == "length"
+        if d.get("done") and d.get("eval_duration"):
+            self.stats = {"load": d.get("load_duration", 0) / 1e9,
+                          "read": d.get("prompt_eval_duration", 0) / 1e9, "read_tokens": d.get("prompt_eval_count", 0),
+                          "write": d["eval_duration"] / 1e9, "write_tokens": d.get("eval_count", 0)}
         msg = d.get("message") or {}
         if msg.get("thinking") and self.on_think:
             self.on_think(msg["thinking"])
@@ -191,7 +199,35 @@ class Call:
         except ValueError:
             return ""
         self.cut = self.cut or any(c.get("finish_reason") == "length" for c in d.get("choices", []))
+        t = d.get("timings")
+        if t:                           # llama-server sends these with the last piece
+            self.stats = {"read": t.get("prompt_ms", 0) / 1000, "read_tokens": t.get("prompt_n", 0),
+                          "write": t.get("predicted_ms", 0) / 1000, "write_tokens": t.get("predicted_n", 0)}
         return "".join((c.get("delta") or {}).get("content") or "" for c in d.get("choices", []))
+
+
+def follow(call: Call, progress: Progress, item, kind: str = ""):
+    """Loop over a call like over the call itself, while `progress` learns how fast it goes."""
+    began, first, n = time.time(), 0.0, 0
+    say_thought = call.on_think
+
+    def thought(piece):                 # hidden reasoning is work too, so it moves the bar
+        progress.word(item)
+        if say_thought:
+            say_thought(piece)
+    call.on_think = thought
+    try:
+        for piece in call:
+            first = first or time.time()
+            n += 1
+            progress.word(item)
+            yield piece
+    finally:
+        progress.finish(item)
+        if n and not call.cancelled:
+            asked = sum(len(m.get("content") or "") for m in call.messages) / 3.5
+            progress.pace.learn(call.model, call.stats or {
+                "read": first - began, "read_tokens": asked, "write": time.time() - first, "write_tokens": item.got}, kind)
 
 
 def _error_text(raw: bytes, status: int) -> str:
@@ -384,9 +420,10 @@ class ChatWorker(QThread):
     failed = Signal(str)
 
     def __init__(self, model: str, messages: list[dict], options: dict,
-                 host: str = DEFAULT_HOST):
+                 host: str = DEFAULT_HOST, progress: Progress | None = None, kind: str = ""):
         super().__init__()
         self.call = Call(model, messages, options, host, on_think=self.thinking.emit)
+        self.progress, self.kind = progress or Progress(), kind
 
     def stop(self):
         self.call.cancel()
@@ -394,7 +431,9 @@ class ChatWorker(QThread):
     def run(self):
         parts: list[str] = []
         try:
-            for piece in self.call:
+            read = sum(len(m["content"]) for m in self.call.messages) / 3.5
+            item = self.progress.start("answer", self.call.model, read, self.progress.pace.usual(self.kind, 220))
+            for piece in follow(self.call, self.progress, item, self.kind):
                 parts.append(piece)
                 self.token.emit(piece)
         except Exception as exc:
@@ -416,11 +455,11 @@ class JobWorker(QThread):
     finished_ok = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, job, host: str = DEFAULT_HOST):
+    def __init__(self, job, host: str = DEFAULT_HOST, progress: Progress | None = None):
         super().__init__()
         from .jobs import Board, Runner
         self.parts: list[str] = []
-        self.runner = Runner(job, host, Board(self.step.emit), self._say)
+        self.runner = Runner(job, host, Board(self.step.emit), self._say, progress)
 
     def _say(self, piece: str):
         self.parts.append(piece)

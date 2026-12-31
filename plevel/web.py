@@ -257,7 +257,7 @@ def _keep_indent(code: str) -> str:
     return re.sub(r"^ +", lambda m: "\x01" * len(m.group()), code, flags=re.M)
 
 
-def read_all(pages: list[Page], want: int = 4) -> list[Page]:
+def read_all(pages: list[Page], want: int = 4, opened=lambda done, total: None) -> list[Page]:
     """Replace search snippets with the full text of the pages, several at once. A page that
     refuses to load keeps its snippet, so its result is not lost."""
     def one(p: Page) -> Page:
@@ -269,7 +269,10 @@ def read_all(pages: list[Page], want: int = 4) -> list[Page]:
 
     if not pages:
         return []
+    got = []
     with ThreadPoolExecutor(max_workers=min(6, len(pages))) as pool:
-        got = list(pool.map(one, pages))
+        for p in pool.map(one, pages):
+            got.append(p)
+            opened(len(got), len(pages))
     got.sort(key=lambda p: not p.full)          # stable: pages that loaded come first
     return [p for p in got if p.text.strip()][:want]

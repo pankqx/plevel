@@ -23,7 +23,8 @@ from pathlib import Path
 from . import export, web
 from .context import Project, est_tokens, project_block, rank
 from .documents import Document
-from .ollama_client import Call, ModelError, ModelInfo, Stopped, is_deep
+from .ollama_client import Call, ModelError, ModelInfo, Stopped, follow, is_deep
+from .progress import Progress
 
 GENERAL_PROMPT = (
     "You are a careful assistant on the user's own laptop. Answer in plain words and get to the point. "
@@ -54,6 +55,11 @@ SLIDES_FORMAT = (
 )
 
 _THING = r"(pdf|doc\w*|files?|paper|book|chapter|article|slides?|presentation|report|contract|letter|syllabus|text)"
+MAP_FORMAT = (
+    "Explain it as a set of short cards in Markdown: first one or two sentences that sum it up, then 4 to 6 parts. "
+    "Each part starts with `## ` and a short heading, followed by 40 to 100 words. Nothing before or after."
+)
+
 WHOLE = re.compile(
     r"\b(summar\w*|tl;?dr|overview|(key|main) (points|ideas|facts)|analy[sz]e\w*|analysis|outline|translate|rewrite|"
     r"what('s| is| are) (this|these)( about)?|"
@@ -74,8 +80,8 @@ class Board:
         self.steps: list[dict] = []
         self.changed = changed
 
-    def add(self, kind: str, title: str, model: str = "") -> "Step":
-        self.steps.append({"kind": kind, "title": title, "model": model, "state": "run", "note": "", "text": ""})
+    def add(self, kind: str, title: str, model: str = "", **more) -> "Step":
+        self.steps.append({"kind": kind, "title": title, "model": model, "state": "run", "note": "", "text": "", **more})
         step = Step(self, len(self.steps) - 1)
         step.set()
         return step
@@ -102,7 +108,7 @@ class Job:
     lead: str                                       # answers alone, or plans and judges
     team: list[str] = field(default_factory=list)   # everyone taking part, the lead included
     mode: str = "solo"                              # solo, compare, team
-    make: str = "chat"                              # chat, word, slides
+    make: str = "chat"                              # chat, map, word, slides
     web: bool = False
     docs: list[Document] = field(default_factory=list)
     project: Project | None = None
@@ -242,8 +248,10 @@ class Material:
 
 # ----------------------------------------------------------------- runner
 class Runner:
-    def __init__(self, job: Job, host: str, board: Board | None = None, token=lambda piece: None):
+    def __init__(self, job: Job, host: str, board: Board | None = None, token=lambda piece: None,
+                 progress: Progress | None = None):
         self.job, self.host, self.token = job, host, token
+        self.progress = progress or Progress()
         self.board = board or Board()
         self.stopped = False
         self.call: Call | None = None
@@ -266,8 +274,24 @@ class Runner:
     def options(self, model: str) -> dict:
         return {"temperature": self.job.temperature, "num_ctx": self.job.num_ctx, **self.info(model).options}
 
+    def usual(self, key: str) -> float:
+        """How many tokens this kind of answer usually has: learned, with a first guess."""
+        job = self.job
+        guess = {"answer": {"short": 180, "normal": 450, "full": 1100}[job.length], "draft": 220, "part": 220,
+                 "section": 130 if job.make == "map" else 230, "plan": 170, "judge": 110, "note": 150, "words": 10,
+                 "opening": 70}.get(key, 200)
+        if key in ("answer", "draft") and job.make in ("word", "slides"):
+            guess = {"short": 650, "normal": 1200, "full": 2200}[job.length]
+        return self.progress.pace.usual(self._kind(key), guess)
+
+    def _kind(self, key: str) -> str:
+        return f"{key}/{self.job.make}/{self.job.length}" if key in ("answer", "draft", "part", "section") else key
+
+    def expect(self, key: str, model: str, read: float = 700) -> None:
+        self.progress.expect(key, model, read, self.usual(key))
+
     def ask(self, model: str, messages: list[dict], limit: int, say=None, schema: dict | None = None,
-            release: bool = False) -> str:
+            release: bool = False, key: str = "answer") -> str:
         """One request, returning the whole answer. `say` receives it piece by piece."""
         if self.stopped:
             raise Stopped()
@@ -280,7 +304,9 @@ class Runner:
         parts = []
         if self.stopped:                # Stop was pressed between the check above and here
             raise Stopped()
-        for piece in self.call:
+        read = sum(est_tokens(m["content"]) for m in messages)
+        item = self.progress.start(key, model, read, self.usual(key))
+        for piece in follow(self.call, self.progress, item, self._kind(key)):
             parts.append(piece)
             if say:
                 say(piece)
@@ -289,11 +315,11 @@ class Runner:
             raise Stopped()
         return "".join(parts)
 
-    def ask_json(self, model: str, messages: list[dict], schema: dict, limit: int = 500) -> dict | None:
+    def ask_json(self, model: str, messages: list[dict], schema: dict, limit: int = 500, key: str = "plan") -> dict | None:
         # say it in words too: a server that ignores the schema still gets it right most of the time
         *before, last = messages
         last = {**last, "content": last["content"] + f"\n\nReply only with JSON in this form:\n{_form(schema)}"}
-        text = self.ask(model, [*before, last], limit, schema=schema)
+        text = self.ask(model, [*before, last], limit, schema=schema, key=key)
         m = re.search(r"\{.*\}", text, re.S)
         try:
             found = json.loads(m.group(0)) if m else None
@@ -325,6 +351,7 @@ class Runner:
         window = self.options(self.job.lead)["num_ctx"]
         want = {"chat": {"short": 1200, "normal": 1800, "full": 2600},
                 "word": {"short": 1400, "normal": 2200, "full": 3400},
+                "map": {"short": 1400, "normal": 2000, "full": 2800},
                 "slides": {"short": 1400, "normal": 2000, "full": 2800}}[self.job.make][self.job.length]
         return min(want, window * 2 // 5)
 
@@ -335,22 +362,53 @@ class Runner:
             return f"{WORD_FORMAT} {DOC_LENGTH[job.length]}"
         if job.make == "slides":
             return f"{SLIDES_FORMAT} {DECK_LENGTH[job.length]}, unless the request names a number."
+        if job.make == "map":
+            return MAP_FORMAT
         return LENGTH[job.length]
+
+    def _foresee(self, team: list[str]) -> None:
+        """Announce the work that is certain, so the percentage starts out honest."""
+        job, p = self.job, self.progress
+        room = self.options(job.lead)["num_ctx"]
+        read = min(sum(d.tokens for d in job.docs) + (1800 if job.web else 0) + (2000 if job.project else 0), room * 0.6) + 350
+        if job.web:
+            p.expect("web", seconds=6)
+        if job.make == "map" or (job.mode == "team" and len(team) > 1 and job.make != "chat"):
+            self.expect("plan", job.lead, read)
+            for i in range(5):
+                self.expect("section", team[i % len(team)] if team else job.lead, read * 0.6)
+        elif job.mode == "compare" and len(team) > 1:
+            for m in self.in_turn(team):
+                self.expect("draft", m, read)
+            self.expect("judge", job.lead, 900)
+        elif job.mode == "team" and len(team) > 1:
+            self.expect("plan", job.lead, read)
+            for m in self.in_turn(team):
+                self.expect("part", m, read * 0.6)
+            self.expect("judge", job.lead, 900)
+            self.expect("answer", job.lead, 1200)
+        else:
+            self.expect("answer", job.lead, read)
+        if job.make in ("word", "slides"):
+            p.expect("file", seconds=0.8)
 
     # ---- the job ------------------------------------------------------
     def run(self) -> tuple[str, dict]:
         """Do the job. Returns the answer and how it was made. Raises Stopped or ModelError."""
         job = self.job
-        material = self.gather()
         team = [m for m in dict.fromkeys(job.team)]
-        if job.mode == "compare" and len(team) > 1:
+        self._foresee(team)
+        material = self.gather()
+        if job.make == "map":
+            text = self.write_together(material, self.in_turn(team) if len(team) > 1 else [job.lead])
+        elif job.mode == "compare" and len(team) > 1:
             text = self.compare(material)
         elif job.mode == "team" and len(team) > 1:
             text = self.teamwork(material)
         else:
             text = self.alone(material)
         meta = self.meta(material)
-        if job.make != "chat" and text.strip():
+        if job.make in ("word", "slides") and text.strip():
             text = export.clean_document(text)
             meta["file"] = self.save(text)
             meta["steps"] = self.saved_steps()
@@ -378,12 +436,15 @@ class Runner:
         kind = self.job.make
         ext, what, _ = export.FORMATS[kind]
         step = self.board.add("file", f"Making the {what[0].lower() + what[1:]}")
+        item = self.progress.start("file", seconds=0.8)
         try:
             path = export.free_path(self.job.out_dir, export.file_name(export.title_of(text, what)), ext)
             export.save(kind, text, path)
         except Exception as exc:                    # the text itself is safe in the chat
             step.end(str(exc), ok=False)
             return {}
+        finally:
+            self.progress.finish(item)
         step.end(path.name)
         return {"path": str(path), "kind": kind}
 
@@ -403,11 +464,17 @@ class Runner:
 
     def look_up(self, material: Material):
         job = self.job
+        item = None
+
+        def opened(done: int, total: int):          # real progress: pages that have arrived
+            item.share = 0.35 + 0.65 * done / max(total, 1)
         links = web.urls_in(job.question)[:4]
         if links:
             step = self.board.add("web", "Opening " + ", ".join(web.Page("", u, "").site for u in links))
             problems = []
-            for url in links:
+            item = self.progress.start("web", seconds=6)
+            for n, url in enumerate(links):
+                opened(n, len(links))
                 if self.stopped:
                     raise Stopped()
                 try:
@@ -419,17 +486,24 @@ class Runner:
             query = self.search_words()
             step = self.board.add("web", f"Searching the web for “{query}”")
             problems = []
+            item = self.progress.start("web", seconds=6)
             try:
                 found = web.search(query)
+                opened(0, 1)
                 if self.stopped:
                     raise Stopped()
                 step.set(note=f"reading {len(found)} pages")
-                material.pages = web.read_all(found)
+
+                def one_more(done: int, total: int):
+                    opened(done, total)
+                    step.set(note=f"{done} of {total} pages")
+                material.pages = web.read_all(found, opened=one_more)
                 if not found:
                     problems.append("Nothing was found.")
             except web.WebError as exc:
                 problems.append(str(exc))
             step.set(text="\n".join([f"- [{p.title}]({p.url})" for p in material.pages] + problems))
+        self.progress.finish(item)
         if self.stopped:
             raise Stopped()
         n = len(material.pages)
@@ -449,7 +523,7 @@ class Runner:
         ask = ("Write the web search that would find what the last message needs. Use at most 8 words, "
                f"with names and dates in full. Today is {date.today():%d %B %Y}. Reply with the search words only.\n\n"
                + "".join(f"Earlier message: {shorten(b, 120)}\n" for b in before) + f"Last message: {shorten(mine, 300)}")
-        words = self.ask(job.lead, [{"role": "user", "content": ask}], 40)
+        words = self.ask(job.lead, [{"role": "user", "content": ask}], 40, key="words")
         words = re.sub(r"^(search( words| query)?|query)\s*:\s*", "", words.strip().split("\n")[0], flags=re.I)
         words = words.strip(" \"'`“”.")
         return words[:120] if len(words) > 2 else mine[:120]
@@ -462,6 +536,8 @@ class Runner:
         names = ", ".join(d.name for d in docs)
         step = self.board.add("read", f"Reading {names} in {len(parts)} parts", job.lead)
         notes = []
+        for *_, text in parts:
+            self.expect("note", job.lead, est_tokens(text) + 150)
         for i, (doc, label, text) in enumerate(parts, 1):
             step.set(note=f"{i} of {len(parts)}")
             where = f"{doc.name}, {label}"
@@ -469,7 +545,7 @@ class Runner:
                    f"Somebody will use your notes, without seeing this part, to do this: “{shorten(job.question, 200)}”\n"
                    "Write what they need from this part as at most 6 short bullet points. Copy names, numbers "
                    "and dates exactly. Write only what the text says. If nothing here matters, write: nothing.")
-            got = self.ask(job.lead, [{"role": "user", "content": ask}], 380).strip()
+            got = self.ask(job.lead, [{"role": "user", "content": ask}], 380, key="note").strip()
             if got and not re.match(r"^\W*nothing\W*$", got, re.I):
                 notes.append(f"[{where}]\n{got}")
                 step.say(f"**{where}**\n\n{got}\n\n")
@@ -491,7 +567,7 @@ class Runner:
                 step.set(note=f"{len(notes) + 1} of {len(groups)}")
                 ask = ("\n\n".join(g) + "\n\nMerge these notes into at most 8 bullet points. Keep the page numbers in "
                        "brackets and copy names, numbers and dates exactly.")
-                notes.append(self.ask(job.lead, [{"role": "user", "content": ask}], 450).strip())
+                notes.append(self.ask(job.lead, [{"role": "user", "content": ask}], 450, key="note").strip())
             step.end()
         return "NOTES taken while reading the whole document\n\n" + "\n\n".join(notes)
 
@@ -510,7 +586,7 @@ class Runner:
             step = self.board.add("work", "Answers the question", model)
             try:
                 msgs = self.messages(model, job.question, material, size, rules)
-                text = self.ask(model, msgs, size + size // 3, step.say, release=model != job.lead)
+                text = self.ask(model, msgs, size + size // 3, step.say, release=model != job.lead, key="draft")
             except ModelError as exc:               # one model failing must not lose the others
                 errors.append(str(exc))
                 step.end(str(exc), ok=False)
@@ -541,7 +617,7 @@ class Runner:
                                 {"type": "object", "required": ["why", "best", "fixes"], "properties": {
                                     "why": {"type": "string"},
                                     "best": {"type": "string", "enum": list(letters)},
-                                    "fixes": {"type": "array", "maxItems": 4, "items": {"type": "string"}}}})
+                                    "fixes": {"type": "array", "maxItems": 4, "items": {"type": "string"}}}}, key="judge")
         # not every server enforces the schema, so "Answer B" and '"B"' must work as well as "B"
         named = re.findall(r"\b([A-H])\b", str((verdict or {}).get("best", "")))
         best = named[-1] if named else ""
@@ -603,8 +679,14 @@ class Runner:
         parts = [(str(p.get("task", "")).strip(), str(p.get("skill", ""))) if isinstance(p, dict) else (str(p).strip(), "")
                  for p in _list(plan, "parts")]
         parts = list({t.lower(): (t, s) for t, s in parts if len(t) > 5}.values())[:most]
+        self.progress.drop("part")
         if len(parts) < 2:
             step.end("one question, so everyone answers it")
+            for k in ("judge", "answer"):
+                self.progress.drop(k)
+            for m in team:
+                self.expect("draft", m)
+            self.expect("judge", job.lead, 900)
             return self.compare(material)
         who = self.assign([s for _, s in parts], team)
         step.end(f"{len(parts)} parts", text="\n".join(f"{i}. {t} ({self.name(m)})" for i, ((t, _), m) in
@@ -616,6 +698,8 @@ class Runner:
         results: dict[int, str] = {}
         # same model back to back: swapping models means reading gigabytes from the disk
         turns = sorted(range(len(parts)), key=lambda i: team.index(who[i]))
+        for i in turns:
+            self.expect("part", who[i])
         for n, i in enumerate(turns):
             task, model, step = parts[i][0], who[i], steps[i]
             step.started = time.time()
@@ -626,7 +710,7 @@ class Runner:
             try:
                 results[i] = self.ask(model, self.messages(model, ask, material, size, f"{material.rules()} {LENGTH[job.length]}".strip(),
                                                            task, history=False),
-                                      size, step.say, release=last and model != job.lead).strip()
+                                      size, step.say, release=last and model != job.lead, key="part").strip()
                 step.end()
             except ModelError as exc:
                 step.end(str(exc), ok=False)
@@ -644,7 +728,7 @@ class Runner:
                                                       "Leave it empty if there are none.",
                                                       material, 400, "", job.question, share=0.3, history=False),
                               {"type": "object", "required": ["problems"], "properties": {"problems": {
-                                  "type": "array", "maxItems": 4, "items": {"type": "string"}}}}, 400)
+                                  "type": "array", "maxItems": 4, "items": {"type": "string"}}}}, 400, key="judge")
         problems = [p.strip() for p in _list(check, "problems") if isinstance(p, str) and len(p.strip()) > 3
                     and not re.match(r"^\W*(none|n/?a|no (problems|mistakes|issues))\b", p.strip(), re.I)]
         missing = [parts[i][0] for i in range(len(parts)) if i not in dict(done)]
@@ -662,12 +746,14 @@ class Runner:
                         size * 2, self.token)
 
     def write_together(self, material: Material, team: list[str]) -> str:
-        """A document or a deck: the lead makes the outline, every section has one author."""
-        job, slides = self.job, self.job.make == "slides"
-        unit = "slide" if slides else "section"
+        """A document, a deck or a map of cards: the lead makes the outline, every section has one author."""
+        job, slides, cards = self.job, self.job.make == "slides", self.job.make == "map"
+        unit = "slide" if slides else "card" if cards else "section"
         lo, hi = {"short": (3, 5), "normal": (4, 7), "full": (6, 10)}[job.length]
+        if cards:
+            lo, hi = {"short": (4, 6), "normal": (6, 8), "full": (8, 12)}[job.length]
         step = self.board.add("plan", "Writes the outline", job.lead)
-        ask = (f"REQUEST\n{shorten(job.question, 900)}\n\nPlan the {'presentation' if slides else 'document'}: a title, a "
+        ask = (f"REQUEST\n{shorten(job.question, 900)}\n\nPlan the {'presentation' if slides else 'set of cards that explains this' if cards else 'document'}: a title, a "
                f"one-line subtitle, and {lo} to {hi} {unit}s in a sensible order. For each give a short `heading` and in "
                "`covers` say what belongs in it, so that nothing is said twice.")
         plan = self.ask_json(job.lead, self.messages(job.lead, ask, material, 700, "", job.question, share=0.6),
@@ -679,7 +765,11 @@ class Runner:
         sections = [(export.plain(str(s.get("heading") or "")).strip("# "), str(s.get("covers") or "").strip())
                     if isinstance(s, dict) else (export.plain(str(s)).strip("# "), "") for s in _list(plan, "sections")]
         sections = [s for s in sections if s[0]][:hi]
+        self.progress.drop("section")
         if len(sections) < 2:
+            if cards or len(team) < 2:
+                step.end("no usable outline, so it is written in one go")
+                return self.alone(material)
             step.end("no usable outline, so everyone writes the whole thing")
             return self.compare(material)
         title = str(plan.get("title") or "").strip("# ") or shorten(job.question, 20).split("\n")[0]
@@ -688,13 +778,20 @@ class Runner:
         step.end(f"{len(sections)} {unit}s", text="\n".join(f"{i}. {h} ({self.name(m)})" for i, ((h, _), m)
                                                             in enumerate(zip(sections, who), 1)))
         outline = "; ".join(h for h, _ in sections)
-        steps = [self.board.add("work", h, m) for (h, _), m in zip(sections, who)]
+        steps = [self.board.add("work", h, m, section=h) for (h, _), m in zip(sections, who)]
         for s in steps:
             s.set(state="wait")
         written: dict[int, str] = {}
         turns = sorted(range(len(sections)), key=lambda i: team.index(who[i]))
+        for i in turns:
+            self.expect("section", who[i])
+        if not slides and not cards:
+            self.expect("opening", job.lead, 1200)
         shape = ("Reply with 3 to 5 lines that start with `- `, each at most 12 words, then one line that starts with "
                  "`Notes: ` with what to say out loud. No heading." if slides else
+                 "Reply with the text of this card only, 40 to 100 words, without its heading. Plain words, the most "
+                 "useful thing first, one concrete example or number if you are sure of it. Short lists are fine."
+                 if cards else
                  "Reply with the text of this section only, in Markdown, 80 to 180 words, without its heading. "
                  "Use a short list or table only if it helps.")
         for n, i in enumerate(turns):
@@ -706,7 +803,7 @@ class Runner:
             last = n == len(turns) - 1 or who[turns[n + 1]] != model
             try:
                 text = self.ask(model, self.messages(model, ask, material, 700, material.rules(), f"{heading} {covers}",
-                                                     history=False), 700, step.say, release=last and model != job.lead)
+                                                     history=False), 700, step.say, release=last and model != job.lead, key="section")
                 written[i] = self._tidy_section(export.clean_document(text), heading)
                 step.end()
             except ModelError as exc:
@@ -715,12 +812,12 @@ class Runner:
             raise ModelError("None of the models finished their part.")
         body = "\n\n".join(f"## {sections[i][0]}\n{'' if slides else chr(10)}{written[i]}" for i in sorted(written) if written[i])
         top = subtitle
-        if not slides:
+        if not slides and not cards:
             step = self.board.add("judge", "Reads it all and writes the opening", job.lead)
             window = self.options(job.lead)["num_ctx"]
             got = self.ask(job.lead, [{"role": "user", "content":
                                        f"DOCUMENT “{title}”\n\n{shorten(body, window - 900)}\n\nEND\n\nWrite the opening paragraph: "
-                                       "2 or 3 sentences that give the main message. Plain text, no heading."}], 220, step.say)
+                                       "2 or 3 sentences that give the main message. Plain text, no heading."}], 220, step.say, key="opening")
             step.end()
             top = re.sub(r"^#+ .*\n+", "", got.strip()) or subtitle
         names = list(dict.fromkeys(self.name(who[i]) for i in sorted(written)))
