@@ -35,20 +35,7 @@ if ! command -v tesseract >/dev/null; then
 fi
 
 echo "==> Adding Plevel to your application menu"
-mkdir -p "$HOME/.local/share/applications" "$HOME/.local/share/icons"
-cp assets/plevel.svg "$HOME/.local/share/icons/plevel.svg"
-cat > "$HOME/.local/share/applications/plevel.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Plevel
-Comment=Work with your local AI models
-Exec=$DIR/run.sh
-Icon=$HOME/.local/share/icons/plevel.svg
-Terminal=false
-Categories=Development;Utility;
-StartupWMClass=plevel
-EOF
-update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+./launcher.sh
 
 echo
 echo "Done. Start it with ./run.sh or search for 'Plevel' in the Activities menu."
