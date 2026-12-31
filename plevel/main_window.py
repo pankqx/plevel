@@ -6,7 +6,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_NAME, __version__, icons, motion, theme
+from .arrangement import Arrangement
 from .chat_view import COLUMN_MAX, ChatView, WelcomePage
 from .chat_list import ChatList
 from .context import Project, build_messages
@@ -192,6 +193,15 @@ class InputBox(QPlainTextEdit):
             return
         super().keyPressEvent(event)
 
+    def event(self, e):
+        # with nothing left to take back in the text, Ctrl+Z belongs to the map
+        if e.type() == QEvent.ShortcutOverride and (
+                (e.matches(QKeySequence.Undo) and not self.document().isUndoAvailable()) or
+                (e.matches(QKeySequence.Redo) and not self.document().isRedoAvailable())):
+            e.ignore()
+            return False
+        return super().event(e)
+
     def focusInEvent(self, e):
         self.focus_changed.emit(True)
         super().focusInEvent(e)
@@ -232,6 +242,15 @@ def _centered(widget: QWidget, max_width: int = COLUMN_MAX) -> QWidget:
     return host
 
 
+def first_title(text: str) -> str:
+    """A name for a chat, made from its first question."""
+    first = (text.strip().splitlines() or [""])[0]
+    title = first[:40]
+    if len(first) > 40 and " " in title:
+        title = title.rsplit(" ", 1)[0] + "…"      # never cut a word in half
+    return title
+
+
 class MainWindow(QMainWindow):
     reply_done = Signal(str, float, str)   # answer text, tokens/second, model name
 
@@ -251,6 +270,7 @@ class MainWindow(QMainWindow):
         self.rows: list[dict] = []              # the whole chat, with every branch; `messages` is one path through it
         self.at = 0                             # the last message of that path; 0 starts a new stem
         self.section = ""                       # the heading somebody asked about, if they picked one card of an answer
+        self.note = ""                          # or the note on the map they picked
         self.view = "map"
         self.pace = Pace(Path(self.db.path).with_name("pace.json"))
         self.progress = Progress(self.pace)
@@ -465,6 +485,9 @@ class MainWindow(QMainWindow):
         self.map.save_requested.connect(lambda n, kind: self.save_answer(kind, self._card_text(n)))
         self.map.delete_requested.connect(self.delete_card)
         self.map.arranged.connect(self._on_arranged)
+        self.map.restyled.connect(self._remember_style)
+        self.map.named.connect(self._name_map)
+        self.map.said.connect(lambda text: self.status_label.setText(text))
         self.map.missing.connect(lambda name: self.status_label.setText(f"{name} was moved or deleted. Save as makes it again."))
         self.split = QSplitter(Qt.Horizontal)
         self.split.setChildrenCollapsible(False)
@@ -733,6 +756,10 @@ class MainWindow(QMainWindow):
              act("Map and reading side by side", plain(lambda: self.set_view("both")), "Ctrl+2", icon="columns-2"),
              act("Read one path from top to bottom", plain(lambda: self.set_view("thread")), "Ctrl+3", icon="text"),
              act("See the whole map", plain(self.map.fit), "Ctrl+0", icon="scan"),
+             act("Write a note on the map", plain(self._new_note), "Ctrl+Shift+N", icon="sticky-note"),
+             act("Name this map", plain(self._ask_map_name), icon="pencil"),
+             act("Undo the last change to the map", plain(self.map.undo), QKeySequence.Undo, icon="undo-2"),
+             act("Redo it", plain(self.map.redo), "Ctrl+Shift+Z", icon="undo-2"),
              act("Hide or show the list of chats", plain(self._toggle_sidebar), "Ctrl+B", icon="panel-left"),
              act("Models", plain(self._toggle_models), "Ctrl+M", icon="box"),
              act("Choose who works together", plain(self.choose_team), icon="users"),
@@ -824,14 +851,15 @@ class MainWindow(QMainWindow):
     def _row(self, mid: int) -> dict | None:
         return next((m for m in self.rows if m["id"] == mid), None)
 
-    def _follow(self, mid: int, section: str = ""):
-        """Make the path that ends at message `mid` the current one."""
+    def _follow(self, mid: int, section: str = "", note: str = ""):
+        """Make the path that ends at message `mid` the current one. 0: a new stem, or the note `note`."""
         path, row = [], self._row(mid)
         while row:
             path.append(row)
             row = self._row(row["parent"])
         path.reverse()
         self.at, self.section = (path[-1]["id"] if path else 0), section if path else ""
+        self.note = "" if path else note
         self.messages = [(m["role"], m["content"]) for m in path]
         self.extras = {i: m["meta"] for i, m in enumerate(path) if m["meta"]}
 
@@ -839,7 +867,7 @@ class MainWindow(QMainWindow):
         """The card on the map that stands for where we are."""
         row = self._row(self.at)
         if not row:
-            return ""
+            return self.note
         key = f"q{row['parent'] if row['role'] == 'assistant' else row['id']}"
         if self.section:
             asked = (self._row(row["parent"]) or {}).get("meta", {})
@@ -850,29 +878,54 @@ class MainWindow(QMainWindow):
 
     def _history(self) -> list[tuple[str, str]]:
         """The path as the model gets it. Where a question was about one card of an answer, only that
-        card is sent: a small model does better with less to look at."""
-        out = list(self.messages)
-        for i in range(1, len(out)):
-            about = self.extras.get(i, {}).get("section")
-            if out[i][0] == "user" and about and out[i - 1][0] == "assistant":
-                out[i - 1] = ("assistant", section_text(out[i - 1][1], about))
+        card is sent: a small model does better with less to look at. Notes and connected cards come
+        along in front of the question that needs them, as something said before, so that they are
+        never mistaken for the question itself (which is what a web search is made from)."""
+        out: list[tuple[str, str]] = []
+        for i, (role, text) in enumerate(self.messages):
+            meta = self.extras.get(i, {})
+            if role == "user":
+                before = out.pop()[1] if out and out[-1][0] == "assistant" else ""
+                if meta.get("section") and before:
+                    before = section_text(before, meta["section"])
+                more = [before] if before else []
+                if meta.get("about"):
+                    more.append(f"The note on the map that the next question is about:\n{meta['about']}")
+                more += [f"Another card on the map, connected with this one: “{c['title']}”\n{c['text']}" for c in meta.get("also", [])]
+                if more:
+                    out.append(("assistant", "\n\n".join(more)))
+            out.append((role, text))
         return out
+
+    def _connected(self) -> list[dict]:
+        """The cards somebody connected with the one the next question grows from, short enough to fit beside it."""
+        found = []
+        for key in self.map.state.linked(self._card_key()):
+            node = self.map.nodes.get(key)
+            if node and (text := self._card_text(node).strip()):
+                found.append({"title": node.title or "a note", "text": text})
+        room = self.num_ctx() * 0.2 * 3.5 / max(1, len(found))         # letters for each
+        return [{**c, "text": c["text"] if len(c["text"]) <= room else c["text"][:int(room)].rsplit(" ", 1)[0] + " …"} for c in found]
 
     def _on_pick(self, node: Node | None):
         if self.streaming_text is not None:             # an answer is being written: stay where it grows
             self.map.selected = self._card_key()
             self.map._mark_path()
             return
-        self._follow((node.answer_id or node.ask_id) if node else 0, node.section if node else "")
+        note = node.key if node and node.meta.get("note") else ""
+        self._follow((node.answer_id or node.ask_id) if node else 0, node.section if node else "", note)
         self._show_from()
         self._save_layout()
         if self.view != "map":
             self._render()
-            if node:
+            if node and not note:
                 self._scroll_to_card(node)
         self.input.setFocus()
 
     def _on_open_card(self, node: Node):
+        if node.meta.get("note"):
+            self.map.edit_note(node.key)
+            return
         if self.view == "map":
             self.set_view("both")
         if self.streaming_text is None:
@@ -885,29 +938,60 @@ class MainWindow(QMainWindow):
     def _show_from(self):
         """Above the message box: what the next question will grow from."""
         busy = self.streaming_text is not None
-        show = bool(self.rows) and not busy
+        show = bool(self.rows or self.map.state.notes) and not busy
         if show:
             row = self._row(self.at)
-            if not row:
+            key = self._card_key()
+            if not key:
                 text = "Starts a new stem on this map"
             else:
-                node = self.map.nodes.get(self._card_key())
-                text = f"From “{node.title if node else ''}”"
+                text = f"From {'your note ' if self.note else ''}“{self.map.title(key)}”"
+                n = len(self.map.state.linked(key))
+                text += f" and {n} connected card{'s' if n > 1 else ''}" if n else ""
             self.from_label.setText(text)
-            answered = row is not None and row["role"] == "assistant"
             for b in self.about_btns:
-                b.setVisible(answered)
-            self.fresh_btn.setVisible(row is not None)
+                b.setVisible(bool(self.note) or (row is not None and row["role"] == "assistant"))
+            self.fresh_btn.setVisible(bool(key))
         self.from_bar.setVisible(show)
 
     def _on_arranged(self):
+        if self.note and not self.map.state.note(self.note):        # it was removed, or its writing taken back
+            self.note = ""
         self._save_layout()
         self._render()
 
     def _save_layout(self):
         if self.chat_id is not None:
-            self.db.save_layout(self.chat_id, {"at": self.at, "section": self.section, "folded": sorted(self.map.folded),
-                                               "offsets": self.map.offsets})
+            self.db.save_layout(self.chat_id, {"at": self.at, "section": self.section, "note": self.note, **self.map.state.saved()})
+
+    def _remember_style(self):
+        """The next new map starts with the look that was chosen last."""
+        for key in ("shape", "paint", "ground"):
+            self.qs.setValue(f"map_{key}", getattr(self.map.state, key))
+
+    def _arrangement(self, saved: dict | None = None) -> Arrangement:
+        out = Arrangement({key: str(self.qs.value(f"map_{key}", "")) for key in ("shape", "paint", "ground")})
+        # an older chat keeps the look it had: only a new one takes the last choice
+        return Arrangement(saved) if saved else out
+
+    def _name_map(self, name: str):
+        if self.chat_id is not None:
+            self._set_title(self.chat_id, name[:80])
+
+    def _ask_map_name(self):
+        if self.rows and self.view != "thread":
+            self.show_page(self.chat_page)
+            self.map.edit_map_name()
+        else:
+            self.rename_chat()
+
+    def _new_note(self):
+        if self._busy() or (not self.rows and not self.map.state.notes):
+            return
+        if self.view == "thread":
+            self.set_view("map")
+        self.show_page(self.chat_page)
+        self.map.write_note()
 
     def ask_about(self, key: str):
         """The buttons beside "From ...": one click grows a new card from it."""
@@ -917,7 +1001,7 @@ class MainWindow(QMainWindow):
         self.send()
 
     def _card_text(self, node: Node) -> str:
-        """The whole answer behind a card, or one part of it."""
+        """The whole answer behind a card, or one part of it, or a note."""
         row = self._row(node.answer_id)
         if not row:
             return node.body
@@ -940,6 +1024,7 @@ class MainWindow(QMainWindow):
         if box.clickedButton() is not yes:
             return
         above = (self._row(node.ask_id) or {}).get("parent", 0)
+        self.map.state.forget([node.key, *(n.key for n in node.everything())])
         self.db.delete_branch(node.ask_id)
         self.rows = self.db.get_tree(self.chat_id)
         self._follow(above)
@@ -1203,6 +1288,8 @@ class MainWindow(QMainWindow):
     def _escape(self):
         if self.drawer_open.target:
             self._toggle_settings(False)
+        elif self.map.cancel():
+            pass
         elif self.pages.currentWidget() is not self.chat_page:
             self.show_page(self.chat_page)
         elif self._busy():
@@ -1376,7 +1463,7 @@ class MainWindow(QMainWindow):
         self.show_performance(False)
         self.chat_id = None
         self.rows = []
-        self.map.folded, self.map.offsets = set(), {}
+        self.map.state = self._arrangement()
         self._follow(0)
         self.attachments = []
         self.docs = []
@@ -1417,9 +1504,12 @@ class MainWindow(QMainWindow):
         self.chat_id = chat_id
         self.rows = self.db.get_tree(chat_id)
         left = self.db.get_layout(chat_id)
-        self.map.folded, self.map.offsets = set(left.get("folded", [])), dict(left.get("offsets", {}))
+        self.map.state = self._arrangement(left)
         at = left.get("at", 0)
-        self._follow(at if self._row(at) else self.rows[-1]["id"] if self.rows else 0, left.get("section", ""))
+        if left.get("note") and self.map.state.note(left["note"]):
+            self._follow(0, note=left["note"])
+        else:
+            self._follow(at if self._row(at) else self.rows[-1]["id"] if self.rows else 0, left.get("section", ""))
         self.attachments = []
         self._stop_reading()
         self.docs = [self._document(d) for d in self.db.get_documents(chat_id)]
@@ -1671,12 +1761,8 @@ class MainWindow(QMainWindow):
         if self.chat_id is None:
             source = text if text and text not in QUICK.values() else (
                 new_docs[0].name if new_docs else text or self.attachments[0].name)
-            first = source.splitlines()[0]
-            title = first[:40]
-            if len(first) > 40 and " " in title:
-                title = title.rsplit(" ", 1)[0] + "…"      # never cut a word in half
             self.chat_id = self.db.create_chat(
-                model=model, system_prompt=self.system_edit.toPlainText(), title=title,
+                model=model, system_prompt=self.system_edit.toPlainText(), title=first_title(source),
                 project=str(self.project.root) if self.project else "")
             self.reload_chat_list()
             self._update_title()
@@ -1687,6 +1773,10 @@ class MainWindow(QMainWindow):
             meta["make"] = self.make            # so that "Try again" makes the same kind of thing
         if self.section:
             meta["section"] = self.section
+        if self.note:
+            meta["note"], meta["about"] = self.note, self.map.state.note(self.note)["text"]
+        if also := self._connected():
+            meta["also"] = also
         self._grow("user", content, meta)
         self.input.clear()
         self.map._auto = True                   # look at the new card, wherever you were looking before
@@ -1897,11 +1987,18 @@ class MainWindow(QMainWindow):
             self.title_worker.title.connect(lambda t, cid=cid: self._set_title(cid, t))
             self.title_worker.start()
 
+    def _show_map_name(self):
+        """Printed on the ground of the map, once it says more than the first question already does."""
+        chat = self.db.get_chat(self.chat_id) if self.chat_id is not None else None
+        asked = next((m["content"] for m in self.rows if m["role"] == "user"), "")
+        self.map.set_name(chat["title"] if chat else "", bool(chat) and chat["title"] not in ("New chat", first_title(asked)))
+
     def _set_title(self, chat_id: int, title: str):
         self.db.rename_chat(chat_id, title)
         self.reload_chat_list()
         if chat_id == self.chat_id:
             self._update_title()
+            self._show_map_name()
 
     def _on_failed(self, err: str):
         # If some text arrived, finished_ok follows and finishes the UI reset.
@@ -2039,7 +2136,7 @@ class MainWindow(QMainWindow):
         one you can see is updated; both are complete again at the end."""
         writing = self.streaming_text is not None
         err = None if writing else self.ollama_error
-        empty = not self.rows and not writing
+        empty = not self.rows and not writing and not self.map.state.notes
         self.body.setCurrentWidget(self.welcome if empty else self.split)
         self.welcome.set_error(err or "")
         self.error_bar.setText(err or "")
@@ -2055,5 +2152,6 @@ class MainWindow(QMainWindow):
                 self.chat.scroll_to_bottom()
         if self.view != "thread" or not writing or fresh:
             self.map.show_tree(self.rows, self._card_key(), live, fresh)
+            self._show_map_name()
         self._show_from()
         self._show_view_switch()

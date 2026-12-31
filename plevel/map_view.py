@@ -3,436 +3,33 @@
 Zoomed in, a card shows its text. Zoomed out, it shows only its headline, in letters that stay
 readable, so forty cards can be taken in at a glance. Click a card and your next question grows
 from it; the model then sees only the path that leads there, not the whole map.
+
+Everything can be arranged: cards moved, resized, named, coloured and connected, notes written on
+the ground. `Arrangement` holds all of that; this file turns hands on the canvas into changes to it.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import (
-    QColor, QCursor, QDesktopServices, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QTextDocument,
-    QTextOption,
-)
-from PySide6.QtWidgets import (
-    QFrame, QGraphicsItem, QGraphicsObject, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMenu,
-)
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMenu, QWidgetAction
 
-from . import icons, motion, theme
-from .art import grain, trim
-from .controls import IconButton, mix
-from .mark import _leaf
+from . import motion, theme
+from .arrangement import Arrangement, paint_all
+from .art import grain
+from .controls import IconButton
+from .map_cards import NEAR, PAD, TITLE_Y, Card, Link, MapName, Stem
+from .map_tools import Editor, LookPanel, Swatches
 from .progress import Progress, left_text
-from .render import highlight_html, md_to_html, split_segments
-from .scenes import LOOP, Vine, paint_scene
-from .tree import CARD_W, GAP_X, Node, arrange, build
+from .scenes import LOOP
+from .tree import CARD_W, GAP_Y, Node, arrange, build
 from .work_view import now_doing
 
-PAD, TITLE_Y = 18, 16
-NEAR, FAR = 0.74, 0.4           # full text above the first, headline and a taste between, headline only below
-TALL, TALL_PART = 400, 300      # how much text a card shows before it says "Read on"
 ZOOM_MIN, ZOOM_MAX = 0.12, 1.8
-
-
-def card_html(text: str) -> str:
-    out = []
-    for seg in split_segments(text):
-        if seg.kind == "code":
-            out.append(f'<table width="100%" cellpadding="10" cellspacing="0" style="margin-top:4px; margin-bottom:10px;">'
-                       f'<tr><td bgcolor="{theme.CODE_BG}">{highlight_html(seg.body, seg.lang, 12)}</td></tr></table>')
-        else:
-            out.append(md_to_html(seg.body))
-    return "".join(out)
-
-
-class Stem(QGraphicsItem):
-    """The line between two cards. It draws itself once, from the older card to the newer."""
-
-    def __init__(self, map_: "MapView"):
-        super().__init__()
-        self.map = map_
-        self.path = QPainterPath()
-        self.leaf: tuple[QPointF, float] | None = None
-        self.on_path = False
-        self.grow = 1.0
-        self.setZValue(-1)
-
-    def set_line(self, path: QPainterPath, leaf: tuple[QPointF, float] | None):
-        self.prepareGeometryChange()
-        self.path, self.leaf = path, leaf
-        self.update()
-
-    def boundingRect(self) -> QRectF:
-        return self.path.boundingRect().adjusted(-16, -16, 16, 16)
-
-    def paint(self, p: QPainter, option, _=None):
-        lod = max(option.levelOfDetailFromTransform(p.worldTransform()), 0.05)
-        p.setRenderHint(QPainter.Antialiasing)
-        colour = QColor(theme.LINK if self.on_path else theme.SUBTLE)
-        p.setPen(QPen(colour, max(2.4 if self.on_path else 1.6, (1.8 if self.on_path else 1.1) / lod), Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(Qt.NoBrush)
-        p.drawPath(trim(self.path, self.grow, 40))
-        if self.leaf and self.grow > 0.6 and lod > 0.3:
-            at, turn = self.leaf
-            p.translate(at)
-            p.rotate(turn)
-            k = (self.grow - 0.6) / 0.4
-            p.scale(k, k)
-            p.setPen(QPen(colour, 1.5))
-            p.setBrush(QColor(theme.BG))
-            p.drawPath(_leaf(9, 0, 17, 10))
-
-
-class Card(QGraphicsObject):
-    """One card. The node says what is on it; the map says where it goes."""
-
-    def __init__(self, map_: "MapView", node: Node):
-        super().__init__()
-        self.map, self.node = map_, node
-        self.doc = QTextDocument()
-        self.doc.setDocumentMargin(0)
-        option = QTextOption()
-        option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-        self.doc.setDefaultTextOption(option)
-        self.look: tuple = ()
-        self.h, self.title_h, self.full_h, self.shown, self.cut = 120.0, 24.0, 0.0, 0.0, False
-        self.hover = 0.0
-        self.scene_t = 0.0
-        self.scene_kind = ""
-        self.offset = QPointF(0, 0)             # how far somebody dragged it from its place
-        self._press: QPointF | None = None
-        self._moved = False
-        self.appear = motion.Glide(map_, 1.0, 380, changed=self._appear)
-        self.place = motion.Glide(map_, 1.0, 340, changed=self._move)
-        self._from = self._to = QPointF(0, 0)
-        self.setAcceptHoverEvents(True)
-        self.setCursor(Qt.PointingHandCursor)
-
-    # ---- contents -----------------------------------------------------
-    @property
-    def part(self) -> bool:
-        return bool(self.node.section)
-
-    def title_font(self):
-        return theme.font(15 if self.part else 17, 700, display=not self.part)
-
-    def set_node(self, node: Node) -> bool:
-        """Take over a new version of the node. Returns True when the height changed."""
-        self.node = node
-        look = (node.title, node.body, node.state, theme.NAME, bool(node.meta.get("busy_parts")), node.meta.get("by"), bool(node.meta.get("file")),
-                len(node.meta.get("sources") or []))
-        if look == self.look:
-            return False
-        self.look = look
-        fm = QFontMetricsF(self.title_font())
-        self.title_h = fm.boundingRect(QRectF(0, 0, CARD_W - 2 * PAD, 400), Qt.TextWordWrap | Qt.AlignLeft, node.title).height()
-        self.title_h = min(self.title_h, fm.lineSpacing() * 4 + 2)
-        self.doc.setDefaultStyleSheet(theme.document_css(14).replace("150%", "138%")
-                                      + f"pre, pre span {{ font-family: {theme.MONO_CSS}; }}")
-        self.doc.setIndentWidth(20)
-        self.doc.setHtml(card_html(node.body) if node.body.strip() else "")
-        self.doc.setTextWidth(CARD_W - 2 * PAD)
-        self.full_h = self.doc.size().height() if node.body.strip() else 0.0
-        limit = TALL_PART if self.part else TALL
-        self.cut = self.full_h > limit + 24
-        self.shown = shown = self._whole_lines(limit) if self.cut else self.full_h
-        h = TITLE_Y + self.title_h + (8 + shown if shown else 0) + PAD
-        if node.state == "run":
-            slim = node.body or node.meta.get("busy_parts")
-            h += (20 if node.body else 92) if self.part else 26 if slim else 126
-        elif node.state == "wait":
-            h += 14
-        if self.cut:
-            h += 22
-        if self.file():
-            h += 46
-        if self.footer():
-            h += 24
-        changed = abs(h - self.h) > 0.5
-        if changed:
-            self.prepareGeometryChange()
-            self.h = h
-        node.h = h
-        self.update()
-        return changed
-
-    def _whole_lines(self, limit: float) -> float:
-        """The height that ends below a line of text, so no line is cut through the middle."""
-        best, layout, block = 0.0, self.doc.documentLayout(), self.doc.begin()
-        while block.isValid():
-            top, text = layout.blockBoundingRect(block).top(), block.layout()
-            for i in range(text.lineCount()):
-                ln = text.lineAt(i)
-                bottom = top + ln.y() + ln.height()
-                if bottom > limit:
-                    return best or limit
-                best = max(best, bottom)
-            block = block.next()
-        return best or limit
-
-    def file(self) -> Path | None:
-        """The Word file or presentation this card made."""
-        info = None if self.part or self.node.state else self.node.meta.get("file")
-        return Path(info["path"]) if info else None
-
-    def file_box(self) -> QRectF:
-        return QRectF(PAD, self.h - PAD - (24 if self.footer() else 0) - 36, CARD_W - 2 * PAD, 38)
-
-    def footer(self) -> str:
-        n = self.node
-        if self.part or n.state or not n.answer_id:
-            return ""
-        bits = []
-        count = len(n.meta.get("sources") or [])
-        if count:
-            bits.append(f"{count} source{'s' if count > 1 else ''}")
-        who = n.meta.get("by") or n.meta.get("model") or ""
-        return ", ".join(bits + ([who] if who else []))
-
-    # ---- movement -----------------------------------------------------
-    def _appear(self):
-        self.setOpacity(self.appear.value)
-        self.setScale(0.94 + 0.06 * self.appear.value)
-        self.setTransformOriginPoint(QPointF(0, 30))
-
-    def _move(self):
-        k = self.place.value
-        self.setPos(self._from + (self._to - self._from) * k)
-        self.map.follow_stems(self)
-
-    def go_to(self, pos: QPointF, at_once: bool):
-        if pos == self._to and not at_once:
-            return
-        self._from, self._to = (pos if at_once else self.pos()), pos
-        self.place.jump(1.0 if at_once else 0.0)
-        self.place.to(1.0)
-
-    # ---- painting -----------------------------------------------------
-    def boundingRect(self) -> QRectF:
-        return QRectF(-3, -18, CARD_W + 34, self.h + 21)
-
-    def shape(self) -> QPainterPath:
-        p = QPainterPath()
-        p.addRect(QRectF(0, 0, CARD_W + (26 if self.node.grown() else 0), self.h))
-        p.addRect(self.corner())
-        return p
-
-    def corner(self) -> QRectF:
-        """The two small buttons: read it at full size, and everything else."""
-        return QRectF(CARD_W - 68, -15, 60, 29)
-
-    def knob(self) -> QRectF:
-        return QRectF(CARD_W - 1, 13, 24, 24)
-
-    def paint(self, p: QPainter, option, _=None):
-        n = self.node
-        lod = option.levelOfDetailFromTransform(p.worldTransform())
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(0, 0, CARD_W, self.h)
-        picked = self.map.selected == n.key
-        waiting = n.state == "wait"
-        pen = Qt.NoPen
-        if picked:
-            pen = QPen(QColor(theme.LINK), max(2.0, 2.0 / lod))
-        elif waiting:
-            pen = QPen(QColor(theme.SUBTLE), 1.4, Qt.DashLine)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush if waiting else mix(theme.SURFACE2, theme.SURFACE3, 0.35 * self.hover))
-        p.drawRoundedRect(r, theme.R_LG, theme.R_LG)
-        ink = QColor(theme.MUTED if waiting else theme.TEXT)
-        if lod < NEAR:
-            self._paint_far(p, r, lod, ink)
-        else:
-            self._paint_near(p, r, ink)
-            if (picked or self.hover) and not n.state:
-                box = self.corner()
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(theme.SURFACE3))
-                p.drawRoundedRect(box, theme.R_MD, theme.R_MD)
-                icons.paint(p, "maximize-2", box.x() + 8, box.y() + 7, 15, theme.TEXT)
-                icons.paint(p, "ellipsis", box.x() + 37, box.y() + 7, 15, theme.TEXT)
-        if n.grown() and (self.hover > 0.4 or n.folded) and lod > 0.3:
-            k = self.knob()
-            p.setPen(QPen(QColor(theme.SUBTLE), 1.4))
-            p.setBrush(QColor(theme.BG))
-            p.drawEllipse(k)
-            p.setPen(QColor(theme.TEXT))
-            p.setFont(theme.font(12, 600))
-            p.drawText(k, Qt.AlignCenter, str(len(n.everything())) if n.folded else "–")
-
-    def _paint_far(self, p: QPainter, r: QRectF, lod: float, ink: QColor):
-        """Seen from further away: the headline as large as it needs to be, and while there is
-        room, how the text begins, also at a readable size."""
-        box = r.adjusted(PAD, 14, -PAD, -10)
-        px = min((14.5 if self.part else 16) / lod, 58)
-        while True:
-            f = theme.font(round(px), 700, display=True)
-            need = QFontMetricsF(f).boundingRect(QRectF(0, 0, box.width(), 4000), Qt.TextWordWrap | Qt.AlignLeft, self.node.title)
-            if px <= 12 or (need.height() <= box.height() and need.width() <= box.width() + 1):
-                break
-            px *= 0.88
-        p.setClipRect(r, Qt.IntersectClip)
-        p.setFont(f)
-        p.setPen(ink)
-        p.drawText(box, Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignTop, self.node.title)
-        if self.node.state == "run":
-            size = 4.5 / max(lod, 0.3)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(theme.LIVE))
-            p.drawEllipse(QPointF(CARD_W - 12 - size, 12 + size), size, size)
-        if lod < FAR or not self.node.body:
-            return
-        f = theme.font(round(min(12.5 / lod, 24)))
-        fm = QFontMetricsF(f)
-        top = box.top() + need.height() + 6
-        lines = int((box.bottom() - top) / fm.lineSpacing())
-        if lines < 1:
-            return
-        words, out, line = self.doc.toPlainText().split(), [], ""
-        for i, w in enumerate(words):
-            wider = f"{line} {w}".strip()
-            if fm.horizontalAdvance(wider) <= box.width():
-                line = wider
-                continue
-            out.append(line)
-            line = w
-            if len(out) == lines:
-                out[-1] = fm.elidedText(out[-1] + " …", Qt.ElideRight, box.width())
-                break
-        else:
-            out.append(line)
-        p.setFont(f)
-        p.setPen(QColor(theme.MUTED))
-        for i, ln in enumerate(out[:lines]):
-            p.drawText(QPointF(box.x(), top + fm.ascent() + i * fm.lineSpacing()), ln)
-
-    def _paint_near(self, p: QPainter, r: QRectF, ink: QColor):
-        n = self.node
-        p.setPen(ink)
-        p.setFont(self.title_font())
-        p.drawText(QRectF(PAD, TITLE_Y, CARD_W - 2 * PAD, self.title_h), Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignTop, n.title)
-        y = TITLE_Y + self.title_h
-        if self.full_h:
-            y += 8
-            shown = self.shown
-            p.save()
-            clip = QRectF(0, 0, CARD_W - 2 * PAD, shown)
-            p.translate(PAD, y)
-            p.setClipRect(clip.adjusted(-2, 0, 2, 0), Qt.IntersectClip)
-            self.doc.drawContents(p, clip)
-            p.restore()
-            y += shown
-        if self.cut:
-            p.setFont(theme.font(13, 600))
-            p.setPen(QColor(theme.LINK))
-            p.drawText(QRectF(PAD, y + 1, 200, 22), Qt.AlignLeft | Qt.AlignVCenter, "Read on")
-            y += 22
-        if n.state == "run":
-            self._paint_work(p, y)
-        elif n.state == "wait":
-            p.setFont(theme.font(12))
-            p.setPen(QColor(theme.MUTED))
-            p.drawText(QRectF(PAD, y + 1, 200, 18), Qt.AlignLeft | Qt.AlignVCenter, "waiting")
-        if path := self.file():
-            box = self.file_box()
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(theme.SURFACE3))
-            p.drawRoundedRect(box, theme.R_SM, theme.R_SM)
-            icons.paint(p, "presentation" if n.meta["file"].get("kind") == "slides" else "file-text", box.x() + 11, box.y() + 10, 18, theme.LINK)
-            p.setFont(theme.font(13, 600))
-            p.setPen(QColor(theme.TEXT))
-            p.drawText(box.adjusted(39, 0, -60, 0), Qt.AlignLeft | Qt.AlignVCenter,
-                       p.fontMetrics().elidedText(path.name, Qt.ElideMiddle, int(box.width() - 99)))
-            p.setPen(QColor(theme.LINK))
-            p.drawText(box.adjusted(0, 0, -12, 0), Qt.AlignRight | Qt.AlignVCenter, "Open")
-        foot = self.footer()
-        if foot:
-            p.setFont(theme.font(12))
-            p.setPen(QColor(theme.MUTED))
-            p.drawText(QRectF(PAD, self.h - PAD - 14, CARD_W - 2 * PAD, 18), Qt.AlignLeft | Qt.AlignVCenter,
-                       p.fontMetrics().elidedText(foot, Qt.ElideRight, CARD_W - 2 * PAD))
-
-    def _paint_work(self, p: QPainter, y: float):
-        n, m = self.node, self.map
-        inner = QRectF(PAD, y + 6, CARD_W - 2 * PAD, 110)
-        if self.part:                               # one part of several: a small scene, or just the pen
-            if n.body:
-                Vine.line(p, PAD, y + 10, CARD_W - 2 * PAD, self.scene_t, dash=True)
-            else:
-                paint_scene(p, self.scene_kind or "think", self.scene_t, QRectF(PAD, y + 4, 110, 76), "SURFACE2")
-            return
-        pct, left = m.percent, m.left
-        if n.body or n.meta.get("busy_parts"):      # text is coming: only the line and the number stay
-            p.setFont(theme.font(13, 600))
-            p.setPen(QColor(theme.TEXT))
-            p.drawText(QRectF(PAD, y + 4, CARD_W - 2 * PAD, 20), Qt.AlignRight | Qt.AlignVCenter, f"{round(pct)}%")
-            Vine.line(p, PAD, y + 14, CARD_W - 2 * PAD - 46, pct / 100)
-            return
-        y += 8                                      # air between the question and the drawing
-        paint_scene(p, self.scene_kind or "think", self.scene_t, QRectF(PAD - 6, y + 4, 128, 88), "SURFACE2")
-        p.setFont(theme.font(34, 700, display=True))
-        p.setPen(QColor(theme.TEXT))
-        p.drawText(QRectF(PAD + 128, y + 8, inner.width() - 128, 42), Qt.AlignRight | Qt.AlignVCenter, f"{round(pct)}%")
-        p.setFont(theme.font(13))
-        p.setPen(QColor(theme.MUTED))
-        p.drawText(QRectF(PAD + 118, y + 50, inner.width() - 118, 20), Qt.AlignRight | Qt.AlignVCenter, left)
-        Vine.line(p, PAD, y + 104, inner.width(), pct / 100)
-
-    # ---- mouse --------------------------------------------------------
-    def hoverEnterEvent(self, _):
-        self.hover = 1.0
-        self.update()
-
-    def hoverLeaveEvent(self, _):
-        self.hover = 0.0
-        self.update()
-
-    def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self._press, self._moved = e.scenePos(), False
-            e.accept()
-        else:
-            e.ignore()
-
-    def mouseMoveEvent(self, e):
-        if self._press is None:
-            return
-        if not self._moved and (e.screenPos() - e.buttonDownScreenPos(Qt.LeftButton)).manhattanLength() < 6:
-            return
-        self._moved = True
-        self.map.drag(self, e.scenePos() - self._press)
-        self._press = e.scenePos()
-
-    def mouseReleaseEvent(self, e):
-        if self._press is None:
-            return
-        self._press = None
-        if self._moved:
-            self.map.dropped()
-        elif self.map.zoom >= NEAR and self.corner().contains(e.pos()) and not self.node.state:
-            self.map.pick(self.node.key)
-            if e.pos().x() < self.corner().center().x():
-                self.map.opened.emit(self.node)
-            else:
-                self.map.menu(self.node, e.screenPos())
-        elif self.map.zoom >= NEAR and self.file() and self.file_box().contains(e.pos()):
-            self.map.pick(self.node.key)
-            self.map.open_file(self.file())
-        elif self.node.grown() and self.knob().adjusted(-4, -4, 4, 4).contains(e.pos()):
-            self.map.fold(self.node.key)
-        elif self.cut and self.map.selected == self.node.key:
-            self.map.opened.emit(self.node)
-        else:
-            self.map.pick(self.node.key)
-
-    def mouseDoubleClickEvent(self, e):
-        self.map.pick(self.node.key)
-        self.map.opened.emit(self.node)
-
-    def contextMenuEvent(self, e):
-        self.map.pick(self.node.key)
-        self.map.menu(self.node, e.screenPos())
 
 
 class MapView(QGraphicsView):
@@ -442,7 +39,10 @@ class MapView(QGraphicsView):
     save_requested = Signal(object, str)
     delete_requested = Signal(object)
     missing = Signal(str)               # a file that is not there any more
-    arranged = Signal()                 # something was dragged or folded: worth saving
+    arranged = Signal()                 # something was moved, coloured, named, ...: worth saving
+    restyled = Signal()                 # shape, colours or ground of the whole map: also for the next new map
+    named = Signal(str)                 # a name for the whole map
+    said = Signal(str)                  # one line for the status bar
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -462,8 +62,21 @@ class MapView(QGraphicsView):
         self.nodes: dict[str, Node] = {}
         self.order: list[Node] = []
         self.selected = ""
-        self.folded: set[str] = set()
-        self.offsets: dict[str, list[float]] = {}
+        self.state = Arrangement()
+        self.many: set[str] = set()             # cards chosen together, to move or colour them at once
+        self.joining = ""                       # the card a new connection starts from
+        self.links: dict[tuple[str, str], Link] = {}
+        self.name = MapName(self)
+        self.name.setVisible(False)
+        self.board.addItem(self.name)
+        self.editor: Editor | None = None
+        self.guides: list[tuple[QPointF, QPointF]] = []         # where a dragged card lines up with another
+        self.loose: dict[Card, float] = {}      # cards that are being pulled along, and how eagerly they follow
+        self._held: dict | None = None
+        self._band: tuple[QPointF, QPointF] | None = None
+        self._rows: list[dict] = []
+        self._make_room = False                 # the shape changed: notes may stand in the way
+        self._laid: set[str] = set()            # notes that somebody put on top of a card
         self.progress: Progress | None = None
         self.percent, self.left = 0.0, ""
         self.live: dict | None = None
@@ -479,7 +92,9 @@ class MapView(QGraphicsView):
         row = QHBoxLayout(self.bar)
         row.setContentsMargins(4, 3, 4, 3)
         row.setSpacing(0)
-        for icon, tip, fn in (("minus", "Smaller (Ctrl+scroll)", lambda: self.zoom_by(1 / 1.25)),
+        for icon, tip, fn in (("sticky-note", "Write a note on the map (or double-click the ground)", self.write_note),
+                              ("palette", "Shape, colours and ground of this map", self._open_look),
+                              ("minus", "Smaller (Ctrl+scroll)", lambda: self.zoom_by(1 / 1.25)),
                               ("", "", None),
                               ("plus", "Bigger (Ctrl+scroll)", lambda: self.zoom_by(1.25)),
                               ("scan", "See the whole map (F)", self.fit)):
@@ -493,21 +108,36 @@ class MapView(QGraphicsView):
             b = IconButton(icon, tip, size=30, on="SURFACE")
             b.clicked.connect(lambda _=False, f=fn: f())
             row.addWidget(b)
+            if icon == "palette":
+                self.look_btn = b
+                row.addSpacing(8)
         self._clock = QTimer(self)
         self._clock.setInterval(40)
         self._clock.timeout.connect(self._tick)
+        self._wind = QTimer(self)               # runs only while cards follow a dragged one
+        self._wind.setInterval(16)
+        self._wind.timeout.connect(self._follow_hand)
 
     # ---- content ------------------------------------------------------
     def show_tree(self, rows: list[dict], selected: str = "", live: dict | None = None, fresh: bool = False):
         """Bring the canvas in line with the chat. `fresh` means another chat was opened."""
         if fresh:
-            for it in (*self.cards.values(), *self.stems.values()):
+            if self.editor:
+                self.editor.finish(keep=False)
+            for it in (*self.cards.values(), *self.stems.values(), *self.links.values()):
                 self.board.removeItem(it)
             self.cards.clear()
             self.stems.clear()
-        self.live = live
-        roots = build(rows, live)
-        self.nodes = {n.key: n for r in roots for n in (r, *r.everything())}
+            self.links.clear()
+            self.loose.clear()
+            self.many, self.joining = set(), ""
+        elif live and not self.live:                # what lies on something now was put there on purpose
+            self._laid = self._covered()
+        answered = bool(self.live and not live and not fresh)
+        self.live, self._rows = live, rows
+        roots, notes = self._with_notes(build(rows, live))
+        paint_all(roots + notes, self.state)
+        self.nodes = {n.key: n for r in roots + notes for n in (r, *r.everything())}
         if selected != self.selected:
             self.selected = selected
         new = []
@@ -521,12 +151,25 @@ class MapView(QGraphicsView):
                 new.append(card)
             card.set_node(n)
             n.h = card.h
-        self.order = arrange(roots, self.folded)
+        self.order = arrange(roots, self.state.folded, self.state.shape)
+        stepped = False
+        for n in notes:                             # a note stands where somebody put it, with what grew from it around it
+            own, at = arrange([n], self.state.folded, self.state.shape), self.state.note(n.key)
+            by = (at["x"] - n.x, at["y"] - n.y)
+            for c in own:
+                c.x, c.y = c.x + by[0], c.y + by[1]
+            if self._make_room or (answered and n.key not in self._laid):
+                stepped |= self._step_aside(n, own)
+            self.order += own
+        self._make_room = False
         shown = {n.key for n in self.order}
         for key in [k for k in self.cards if k not in self.nodes]:
             self.board.removeItem(self.cards.pop(key))
-        for key in [k for k in self.stems if k not in shown]:
+        for key in [k for k in self.stems if k not in shown or not self.nodes[k].above]:
             self.board.removeItem(self.stems.pop(key))
+        pairs = {(a, b) for a, b in self.state.links if a in shown and b in shown}
+        for pair in set(self.links) - pairs:
+            self.board.removeItem(self.links.pop(pair))
         for key, card in self.cards.items():
             card.setVisible(key in shown)
         for n in self.order:
@@ -545,13 +188,21 @@ class MapView(QGraphicsView):
                     g = motion.Glide(self, 0.0, 420, changed=lambda: None)
                     g._changed = lambda g=g, s=stem: (setattr(s, "grow", g.value), s.update())
                     g.to(1.0)
-            stem.on_path = n.key in path
+            stem.on_path, stem.ink = n.key in path, n.ink
             self._draw_stem(n)
+        for pair in pairs - set(self.links):
+            self.links[pair] = Link(self, *pair)
+            self.board.addItem(self.links[pair])
+        for link in self.links.values():
+            link.follow()
+        self._place_name()
         for card in new:
             if not fresh:
                 card.appear.jump(0.0)
                 card.appear.to(1.0)
         self._resize_ground()
+        if stepped:
+            self.arranged.emit()
         if fresh:
             self._auto = True
             self.frame(True)
@@ -563,16 +214,65 @@ class MapView(QGraphicsView):
             self._clock.stop()
         self.viewport().update()
 
+    def relayout(self):
+        """The arrangement changed, the chat did not."""
+        self.show_tree(self._rows, self.selected, self.live)
+
+    def _with_notes(self, stems: list[Node]) -> tuple[list[Node], list[Node]]:
+        """Turn the saved notes into cards, and hang the questions about a note on it."""
+        notes = {n["key"]: Node(n["key"], "", n["text"], meta={"note": True}) for n in self.state.notes}
+        roots = []
+        for r in stems:
+            note = notes.get(r.meta.get("ask", {}).get("note"))
+            if note:
+                r.above = note
+                note.sides.append(r)
+            else:
+                roots.append(r)
+        return roots, list(notes.values())
+
+    def _covered(self) -> set[str]:
+        """The notes that lie on another card."""
+        at = {k: QRectF(c._to, c._to + QPointF(c.w, c.h)) for k, c in self.cards.items() if c.isVisible()}
+        return {n["key"] for n in self.state.notes if n["key"] in at and
+                any(k != n["key"] and at[n["key"]].intersects(box) for k, box in at.items())}
+
+    def _step_aside(self, note: Node, own: list[Node]) -> bool:
+        """Cards came to stand where a note is: the note, with what grew from it, looks for the nearest free place."""
+        def box(n: Node) -> QRectF:
+            at = self._spot(n)
+            return QRectF(at, at + QPointF(n.w, n.h)).adjusted(-10, -10, 10, 10)
+        others, mine = [box(n) for n in self.order], [box(n) for n in own]
+        for i in range(400):                        # in wider and wider rings
+            turn, far = i * 2.4, 26 * math.sqrt(i)
+            by = QPointF(math.cos(turn) * far * 1.5, math.sin(turn) * far)
+            if not any(m.translated(by).intersects(o) for m in mine for o in others):
+                if i:
+                    at = self.state.note(note.key)
+                    at["x"], at["y"] = round(at["x"] + by.x(), 1), round(at["y"] + by.y(), 1)
+                    for c in own:
+                        c.x, c.y = c.x + by.x(), c.y + by.y()
+                return i > 0
+        return False
+
     def _spot(self, n: Node) -> QPointF:
         """Where a card belongs, moved by how far it or anything before it was dragged."""
-        x, y = n.col * (CARD_W + GAP_X), n.y
-        up = n
+        x, y, up, moved = n.x, n.y, n, self.state.offsets
         while up:
-            d = self.offsets.get(up.key)
+            d = moved.get(up.key)
             if d:
                 x, y = x + d[0], y + d[1]
             up = up.above
         return QPointF(x, y)
+
+    def set_name(self, text: str, show: bool):
+        self.name.set_text(text)
+        self.name.setVisible(show and bool(text))
+        self._place_name()
+
+    def _place_name(self):
+        r = self._cards_rect()
+        self.name.setPos(r.left(), r.top() - MapName.H - 16)
 
     def path_keys(self) -> set[str]:
         """The selected card and everything it grew from: what the model will see."""
@@ -587,9 +287,21 @@ class MapView(QGraphicsView):
         n = card.node
         if n.key in self.stems:
             self._draw_stem(n)
-        for c in n.grown():
+        for c in (*n.grown(), *(n.above.parts if n.section and n.above else ())):       # parts hang on each other
             if c.key in self.stems:
                 self._draw_stem(c)
+        for link in self.links.values():
+            if n.key in (link.a, link.b):
+                link.follow()
+
+    def _hung_on(self, n: Node) -> Card | None:
+        """The part above this one, as long as this one still stands below it."""
+        same = [p for p in n.above.parts if p.col == n.col] if n.section else []
+        i = same.index(n) if n in same else 0
+        up, me = self.cards.get(same[i - 1].key) if i else None, self.cards.get(n.key)
+        if up and me and up.pos().y() + up.h < me.pos().y() and abs(up.pos().x() - me.pos().x()) < up.w * 0.7:
+            return up
+        return None
 
     def _draw_stem(self, n: Node):
         a, b = self.cards.get(n.above.key), self.cards.get(n.key)
@@ -597,23 +309,19 @@ class MapView(QGraphicsView):
         if not a or not b or not stem:
             return
         leaf = None
-        start, end = a.pos(), b.pos()
-        siblings = [p for p in n.above.parts if p.col == n.col] if n.section else []
-        if n.above.flow is n:                       # straight down
-            p1, p2 = start + QPointF(34, a.h), end + QPointF(34, 0)
-            path = QPainterPath(p1)
-            bend = min(40.0, abs(p2.y() - p1.y()) * 0.5 + 6)
-            path.cubicTo(p1 + QPointF(0, bend), p2 - QPointF(0, bend), p2)
-        elif siblings and siblings[0] is not n and n.key not in self.offsets:   # a part under another part: down from that one
-            up = self.cards[siblings[siblings.index(n) - 1].key]
-            p1, p2 = up.pos() + QPointF(34, up.h), end + QPointF(34, 0)
-            path = QPainterPath(p1)
-            path.lineTo(p2)
+        start, end, shape = a.pos(), b.pos(), self.state.shape
+        hung = self._hung_on(n)
+        if shape == "tree":                         # from the middle of the lower edge to the middle of the upper one
+            path = _bend(start + QPointF(a.w / 2, a.h), end + QPointF(b.w / 2, 0), across=False)
+        elif shape == "sides":                      # out of the side that looks at the other card
+            s = 1 if end.x() + b.w / 2 >= start.x() + a.w / 2 else 0
+            path = _bend(start + QPointF(a.w * s, a.h / 2), end + QPointF(b.w * (1 - s), b.h / 2), across=True)
+        elif n.above.flow is n:                     # straight down
+            path = _bend(start + QPointF(34, a.h), end + QPointF(34, 0), across=False)
+        elif hung:                                  # a part under another part: down from that one
+            path = _bend(hung.pos() + QPointF(34, hung.h), end + QPointF(34, 0), across=False)
         else:                                       # out to the right
-            p1, p2 = start + QPointF(CARD_W, 25), end + QPointF(0, 25)
-            path = QPainterPath(p1)
-            reach = max(26.0, min(120.0, abs(p2.x() - p1.x()) * 0.5))
-            path.cubicTo(p1 + QPointF(reach, 0), p2 - QPointF(reach, 0), p2)
+            path = _bend(start + QPointF(a.w, 25), end + QPointF(0, 25), across=True)
             if not n.section:                       # a side question puts out a leaf where it leaves the card
                 leaf = (path.pointAtPercent(path.percentAtLength(15)), -42)
         stem.set_line(path, leaf)
@@ -625,11 +333,16 @@ class MapView(QGraphicsView):
         w, h = self.viewport().width() / ZOOM_MIN, self.viewport().height() / ZOOM_MIN
         self.board.setSceneRect(r.adjusted(-w, -h, w, h))
 
-    def content_rect(self) -> QRectF:
+    def _cards_rect(self) -> QRectF:
         r = QRectF()
         for n in self.order:
-            r = r.united(QRectF(self.cards[n.key]._to, self.cards[n.key].boundingRect().size()))
+            c = self.cards[n.key]
+            r = r.united(QRectF(c._to, c._to + QPointF(c.w, c.h)))
         return r if not r.isNull() else QRectF(0, 0, CARD_W, 200)
+
+    def content_rect(self) -> QRectF:
+        r = self._cards_rect()
+        return r.united(self.name.mapRectToScene(self.name.boundingRect())) if self.name.isVisible() else r
 
     def _look(self, x: float, y: float, z: float):
         self.zoom, self._eye = z, QPointF(x, y)
@@ -652,9 +365,14 @@ class MapView(QGraphicsView):
         self._cam.to(1.0)
 
     def fit(self):
-        """The whole map in one look."""
+        """The whole map in one look, and no card behind the buttons in the corner."""
         self._auto = True
         self._show_rect(self.content_rect(), 1.0, ZOOM_MIN)
+        x, y, z = self._cam_to
+        bar = QRectF(self.bar.geometry()).translated(-self.viewport().width() / 2, -self.viewport().height() / 2)
+        bar = QRectF(bar.topLeft() / z, bar.size() / z).translated(x, y)
+        if any(QRectF(self.cards[n.key]._to, self.cards[n.key]._to + QPointF(n.w, n.h)).intersects(bar) for n in self.order):
+            self._show_rect(self.content_rect(), 1.0, ZOOM_MIN, foot=self.bar.height() + 4)
 
     def frame(self, at_once: bool = False):
         """Let the camera find a good view: the whole map if it fits at reading size, otherwise the
@@ -671,17 +389,19 @@ class MapView(QGraphicsView):
         r = QRectF()
         for key in [n.key, *(p.key for p in n.parts), card.node.key]:
             if key in self.cards:
-                r = r.united(QRectF(self.cards[key]._to, QPointF(CARD_W, self.cards[key].h) + self.cards[key]._to))
+                c = self.cards[key]
+                r = r.united(QRectF(c._to, c._to + QPointF(c.w, c.h)))
         self._show_rect(r, 1.0, 0.76 if n.parts else 1.0, at_once)
 
-    def _show_rect(self, r: QRectF, most: float, least: float, at_once: bool = False):
-        vw, vh = max(self.viewport().width(), 200), max(self.viewport().height(), 150)
+    def _show_rect(self, r: QRectF, most: float, least: float, at_once: bool = False, foot: int = 0):
+        vw, vh = max(self.viewport().width(), 200), max(self.viewport().height() - foot, 150)
         z = max(least, min(most, (vw - 48) / r.width(), (vh - 48) / r.height()))
         x, y = r.center().x(), r.center().y()
         if r.width() * z > vw - 40:                         # too much: start at its top left corner
             x = r.left() + (vw / 2 - 24) / z
         if r.height() * z > vh - 40:
             y = r.top() + (vh / 2 - 24) / z
+        y += foot / 2 / z
         a, b, c = self._cam_to
         if at_once or abs(a - x) * z > 3 or abs(b - y) * z > 3 or abs(c - z) > 0.01:
             self.fly(x, y, z, at_once)
@@ -692,7 +412,7 @@ class MapView(QGraphicsView):
         if not card:
             return
         vw, vh, z = self.viewport().width(), self.viewport().height(), self.zoom
-        r = QRectF(card._to, card._to + QPointF(CARD_W, card.h)).adjusted(-24, -24, 24, 24)
+        r = QRectF(card._to, card._to + QPointF(card.w, card.h)).adjusted(-24, -24, 24, 24)
         x, y = self._cam_to[0], self._cam_to[1]
         x = min(max(x, r.right() - vw / z / 2), r.left() + vw / z / 2)
         y = min(max(y, r.bottom() - vh / z / 2), r.top() + vh / z / 2)
@@ -745,10 +465,26 @@ class MapView(QGraphicsView):
 
     # ---- choosing -----------------------------------------------------
     def pick(self, key: str):
-        self.selected = key
+        self.selected, self.many = key, set()
         self.setFocus()
         self.picked.emit(self.nodes.get(key))
         self._mark_path()
+
+    def toggle(self, key: str):
+        """Ctrl+click: choose several cards."""
+        if not self.many and self.selected and self.selected != key:
+            self.many = {self.selected}
+        self.many ^= {key}
+        self._say_many()
+        self.viewport().update()
+
+    def _say_many(self):
+        if len(self.many) > 1:
+            self.said.emit(f"{len(self.many)} cards chosen: drag, resize or colour them together")
+
+    def _chosen(self, key: str) -> list[str]:
+        """What a change to this card is meant for: it alone, or all that are chosen with it."""
+        return sorted(self.many) if key in self.many else [key]
 
     def _mark_path(self):
         path = self.path_keys()
@@ -757,32 +493,400 @@ class MapView(QGraphicsView):
             stem.update()
         self.viewport().update()
 
-    def fold(self, key: str):
-        self.folded ^= {key}
-        self.arranged.emit()
+    def cancel(self) -> bool:
+        """Esc: leave whatever was begun. False if there was nothing."""
+        if self.joining:
+            self.joining = ""
+            self.viewport().unsetCursor()
+            self.said.emit("")
+        elif self.many:
+            self.many = set()
+        else:
+            return False
+        self.viewport().update()
+        return True
 
-    def drag(self, card: Card, by: QPointF):
-        d = self.offsets.setdefault(card.node.key, [0.0, 0.0])
-        d[0] += by.x()
-        d[1] += by.y()
-        for n in (card.node, *card.node.everything()):      # what grew from it comes along
-            c = self.cards.get(n.key)
-            if c:
-                c._to = c._to + by
-                c._from = c._to
-                c.place.jump(1.0)
-                c.setPos(c._to)
-                self.follow_stems(c)
+    # ---- moving -------------------------------------------------------
+    def grab_cards(self, card: Card, alone: bool):
+        """A card is about to be dragged. What grew from it comes along, unless Alt is held (`alone`)."""
+        self.state.remember()
+        keys = set(self._chosen(card.node.key))
+
+        def led(n: Node) -> bool:                   # moves already because something before it does
+            up = n.above
+            while up and up.key not in keys:
+                up = up.above
+            return up is not None
+        heads = [self.nodes[k] for k in keys if k in self.nodes]
+        if not alone:
+            heads = [n for n in heads if not led(n)]
+        self._held = {"lead": card, "from": QPointF(card._to), "heads": heads, "alone": alone}
+        for n in heads:
+            self.cards[n.key].setZValue(3)
+
+    def drag(self, by: QPointF):
+        h = self._held
+        if not h:
+            return
+        want = self._line_up(h["from"] + by, h)
+        step = want - h["lead"]._to
+        for n in h["heads"]:
+            self._shift(n, step.x(), step.y())
+            if h["alone"]:
+                for c in n.grown():
+                    self._shift(c, -step.x(), -step.y())
+        near = {n.key for n in h["heads"]}
+        calm = motion.reduced() or not motion.on_screen(self)
+        for n in h["heads"]:
+            todo = [(n, 0)]
+            while todo:                             # the further from the hand, the later a card follows
+                c, depth = todo.pop()
+                card, spot = self.cards.get(c.key), self._spot(c)
+                if card and spot != card._to:
+                    now = c.key in near or calm
+                    card.aim(spot, now)
+                    if not now:
+                        self.loose[card] = max(0.1, 0.34 - 0.06 * depth)
+                todo += [(g, depth + 1) for g in c.grown()]
+        if self.loose and not self._wind.isActive():
+            self._wind.start()
+        self._place_name()
+        self.viewport().update()
+
+    def _shift(self, n: Node, dx: float, dy: float):
+        if n.meta.get("note"):
+            at = self.state.note(n.key)
+            at["x"], at["y"] = at["x"] + dx, at["y"] + dy
+            for c in (n, *n.everything()):
+                c.x, c.y = c.x + dx, c.y + dy
+        else:
+            d = self.state.offsets.setdefault(n.key, [0.0, 0.0])
+            d[0] += dx
+            d[1] += dy
+
+    def _line_up(self, want: QPointF, h: dict) -> QPointF:
+        """Close to the edge of another card, snap to it and show the line."""
+        lead, self.guides = h["lead"], []
+        moving = {k for n in h["heads"] for k in (n.key, *(c.key for c in n.everything()))}
+        view = self.mapToScene(self.viewport().rect()).boundingRect()
+        best = {"x": (8 / self.zoom, 0.0, None), "y": (8 / self.zoom, 0.0, None)}
+        for n in self.order:
+            c = self.cards[n.key]
+            if n.key in moving or not view.intersects(QRectF(c._to, c._to + QPointF(c.w, c.h))):
+                continue
+            x, y = c._to.x(), c._to.y()
+            for mine, theirs in ((want.x(), x), (want.x() + lead.w, x + c.w), (want.x() + lead.w / 2, x + c.w / 2)):
+                if abs(theirs - mine) < best["x"][0]:
+                    best["x"] = (abs(theirs - mine), theirs - mine, (theirs, c))
+            for mine, theirs in ((want.y(), y), (want.y() + lead.h, y + c.h), (want.y(), y + c.h + GAP_Y)):
+                if abs(theirs - mine) < best["y"][0]:
+                    best["y"] = (abs(theirs - mine), theirs - mine, (theirs, c))
+        out = want + QPointF(best["x"][1], best["y"][1])
+        if best["x"][2]:
+            at, c = best["x"][2]
+            self.guides.append((QPointF(at, min(out.y(), c._to.y()) - 12), QPointF(at, max(out.y() + lead.h, c._to.y() + c.h) + 12)))
+        if best["y"][2]:
+            at, c = best["y"][2]
+            self.guides.append((QPointF(min(out.x(), c._to.x()) - 12, at), QPointF(max(out.x() + lead.w, c._to.x() + c.w) + 12, at)))
+        return out
+
+    def _follow_hand(self):
+        """Pull the branch along behind the card that is dragged. Ends when everything has arrived."""
+        for card, pull in list(self.loose.items()):
+            d = card._to - card.pos()
+            if abs(d.x()) + abs(d.y()) < 0.8 or not self.isVisible():
+                card.setPos(card._to)
+                self.loose.pop(card, None)
+            else:
+                card.setPos(card.pos() + d * pull)
+            self.follow_stems(card)
+        if not self.loose:
+            self._wind.stop()
 
     def dropped(self):
+        if self._held:
+            for n in self._held["heads"]:
+                self.cards[n.key].setZValue(1)
+        self._held, self.guides = None, []
+        self._resize_ground()
         self.arranged.emit()
 
-    def menu(self, node: Node, at: QPoint):
+    def fold(self, key: str):
+        self.state.remember()
+        self.state.folded ^= {key}
+        self.arranged.emit()
+
+    def tidy(self):
+        self.state.remember()
+        self.state.offsets.clear()
+        self._auto = True
+        self.arranged.emit()
+        self.frame()
+
+    # ---- size, colour, names ------------------------------------------
+    def resize_cards(self, card: Card, w: float, h: float):
+        for k in self._chosen(card.node.key):
+            self.state.size(k, w, h)
+        self.relayout()
+
+    def usual_size(self, key: str):
+        self.state.remember()
+        for k in self._chosen(key):
+            self.state.look(k, w=None, h=None)
+        self.arranged.emit()
+
+    def colour(self, key: str, ink: str, deep: bool):
+        self.state.remember()
+        for k in self._chosen(key):
+            self.state.look(k, ink=ink, deep=deep)
+            if deep and k in self.nodes:            # one colour for the whole branch, also where others were chosen before
+                for c in self.nodes[k].everything():
+                    self.state.look(c.key, ink=None, deep=None)
+        self.arranged.emit()
+
+    def ink_menu(self, node: Node, parent: QMenu | None = None) -> QMenu:
+        """The colour picker. It stays open, so a colour can be tried on."""
+        m = QMenu("Colour", parent or self)
+        m.setAttribute(Qt.WA_DeleteOnClose, parent is None)
+        mine = self.state.looks.get(node.key, {})
+        row = Swatches(node.ink or "plain")
+        act = QWidgetAction(m)
+        act.setDefaultWidget(row)
+        m.addAction(act)
+        whole = m.addAction("Colour everything that grew from it too")
+        whole.setCheckable(True)
+        whole.setChecked(bool(mine.get("deep", bool(node.grown()))))
+        whole.setVisible(bool(node.grown()) or len(self._chosen(node.key)) > 1)
+        row.chosen.connect(lambda ink: self.colour(node.key, ink, whole.isChecked() and whole.isVisible()))
+        whole.toggled.connect(lambda on: self.colour(node.key, row.current, on))
+        return m
+
+    def _write(self, text: str, box: QRectF, px: float, lines: bool, fill: str, hint: str, done):
+        """Open the box for writing at a place on the map."""
+        if self.editor:
+            self.editor.finish()
+        self.setFocus()
+        view = QRectF(self.mapFromScene(box.topLeft()), self.mapFromScene(box.bottomRight()))
+        view.setWidth(max(view.width(), 160))
+        self.editor = e = Editor(self.viewport(), text, view, max(12.0, px * self.zoom), 400 if lines else 700, lines, fill, hint)
+
+        def written(new):
+            if self.editor is e:
+                self.editor = None
+            done(new)
+            self.viewport().update()
+        e.written.connect(written)
+
+    def _come_close(self, key: str):
+        """Writing needs letters of a readable size, and the card on the screen."""
+        c = self.cards[key]
+        self._auto = False
+        view = self.mapToScene(self.viewport().rect()).boundingRect().adjusted(8, 8, -8, -60)
+        if self.zoom < NEAR or not view.contains(QRectF(c._to, c._to + QPointF(c.w, min(c.h, 110)))):
+            self.fly(c._to.x() + c.w / 2, c._to.y() + min(c.h, 300) / 2, max(self.zoom, 1.0), at_once=True)
+
+    def edit_name(self, key: str):
+        n = self.nodes.get(key)
+        if not n or n.state:
+            return
+        self._come_close(key)
+        c = self.cards[key]
+        box = QRectF(c._to + QPointF(PAD - 8, TITLE_Y - 7), c._to + QPointF(c.w - PAD + 8, TITLE_Y + c.title_h + 4))
+
+        def done(new):
+            if new is None or new == n.title:
+                return
+            self.state.remember()
+            self.state.look(key, name=new)              # an empty name brings the question back
+            self.arranged.emit()
+        self._write(n.title, box, 15 if c.part else 17, False, theme.ink(n.ink)[0], "Name of this card", done)
+
+    def edit_map_name(self):
+        """Give the whole map a name, right on the ground above it."""
+        self._auto = False
+        if not self.name.isVisible():
+            self._place_name()
+        at = self.name.pos()
+        if self.zoom < 0.6 or not self.mapToScene(self.viewport().rect()).boundingRect().contains(at):
+            z = max(self.zoom, 0.6)
+            self.fly(at.x() + self.viewport().width() / 2 / z - 40, at.y() + self.viewport().height() / 2 / z - 40, z, at_once=True)
+        box = QRectF(at.x() - 8, at.y(), max(self.name.wide + 90, 460), MapName.H)
+        self._write(self.name.text, box, MapName.PX * 0.92, False, theme.BG, "Name of this map", lambda new: new and self.named.emit(new))
+
+    # ---- notes --------------------------------------------------------
+    def write_note(self, at: QPointF | None = None):
+        """A new note, at a point of the map or at the first free place near the middle."""
+        if self.live:
+            return
+        self._auto = False
+        if self.zoom < NEAR:
+            here = at or self._eye
+            self.fly(here.x(), here.y(), 1.0, at_once=True)
+        if at is None:
+            at = self._eye - QPointF(120, 60)
+            taken = [QRectF(c._to, c._to + QPointF(c.w, c.h)).adjusted(-16, -16, 16, 16) for c in self.cards.values() if c.isVisible()]
+            for i in range(60):                     # in wider and wider rings
+                turn, far = i * 2.4, 34 * math.sqrt(i) * 1.6
+                spot = at + QPointF(math.cos(turn) * far * 1.5, math.sin(turn) * far)
+                if not any(t.intersects(QRectF(spot, spot + QPointF(240, 110))) for t in taken):
+                    at = spot
+                    break
+        self.state.remember()
+        key = self.state.add_note("", at.x(), at.y())
+        self.relayout()
+        self.edit_note(key)
+
+    def edit_note(self, key: str):
+        note = self.state.note(key)
+        if not note or key not in self.cards:
+            return
+        self._come_close(key)
+        self.selected = key
+        self.picked.emit(self.nodes.get(key))
+        c, before = self.cards[key], note["text"]
+
+        def done(new):
+            now = self.state.note(key)
+            if not now or new is None:
+                return
+            if before and new != before:
+                self.state.remember()
+                now = self.state.note(key)
+            if new:
+                now["text"] = new
+            else:
+                self.state.forget([key])
+            self.arranged.emit()
+        box = QRectF(c._to, c._to + QPointF(c.w, max(c.h, 96)))
+        self._write(before, box, 14, True, theme.ink(self.nodes[key].ink)[0], "Your own words", done)
+
+    def drop_note(self, key: str):
+        self.state.remember()
+        self.state.forget([key])
+        self.selected = "" if self.selected == key else self.selected
+        self.picked.emit(None)
+        self.arranged.emit()
+        self.said.emit("Note removed. Ctrl+Z brings it back.")
+
+    # ---- connections --------------------------------------------------
+    def start_link(self, key: str):
+        self.joining = key
+        self._pointer = self.cards[key]._to + QPointF(self.cards[key].w, 25)
+        self.viewport().setMouseTracking(True)
+        self.viewport().setCursor(QCursor(Qt.CrossCursor))
+        self.said.emit("Click the card to connect it with. Esc leaves it.")
+        self.viewport().update()
+
+    def join(self, key: str):
+        a, self.joining = self.joining, ""
+        self.viewport().unsetCursor()
+        if a == key or a not in self.nodes:
+            self.said.emit("")
+            self.viewport().update()
+            return
+        self.state.remember()
+        made = self.state.link(a, key)
+        self.arranged.emit()
+        self.said.emit("Connected. A question from one of them now also sees the other." if made else "Connection removed")
+
+    def title(self, key: str) -> str:
+        """What to call a card in a sentence."""
+        n = self.nodes.get(key)
+        text = (n.title or " ".join(re.sub(r"[*_`#>]+", "", n.body).split())) if n else ""
+        return text if len(text) <= 44 else text[:43].rstrip() + "…"
+
+    def link_menu(self, a: str, b: str, at: QPoint):
         m = QMenu(self)
         m.setAttribute(Qt.WA_DeleteOnClose)
-        m.addAction("Read it at full size", lambda: self.opened.emit(node))
+        m.addAction("Remove this connection", lambda: self._unlink(a, b))
+        m.popup(at)
+
+    def _unlink(self, a: str, b: str):
+        self.state.remember()
+        if b in self.state.linked(a):
+            self.state.link(a, b)
+        self.arranged.emit()
+
+    # ---- the whole map ------------------------------------------------
+    def undo(self):
+        self._time_travel(self.state.undo, "There is nothing to take back on this map")
+
+    def redo(self):
+        self._time_travel(self.state.redo, "There is nothing to repeat")
+
+    def _time_travel(self, go, nothing: str):
+        if self.editor or self._held:
+            return
+        if go():
+            self.arranged.emit()
+            self.restyled.emit()
+        else:
+            self.said.emit(nothing)
+
+    def restyle(self, what: str, choice: str):
+        self.state.remember()
+        setattr(self.state, what, choice)
+        self._make_room = what == "shape"
+        self.arranged.emit()
+        self.restyled.emit()
+        if what == "shape":
+            self.fit()
+
+    def _open_look(self):
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        panel = LookPanel(self.state)
+        panel.changed.connect(self.restyle)
+
+        def asked(key):
+            {"undo": self.undo, "tidy": self.tidy}[key]()
+            for k, row in panel.rows.items():
+                row.set_value(getattr(self.state, k))
+        panel.asked.connect(asked)
+        act = QWidgetAction(m)
+        act.setDefaultWidget(panel)
+        m.addAction(act)
+        size = m.sizeHint()
+        m.popup(self.look_btn.mapToGlobal(QPoint(0, 0)) - QPoint(size.width() // 2, size.height() + 10))
+
+    def ground_menu(self, at: QPoint, scene: QPointF):
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.addAction("Write a note here", lambda: self.write_note(scene))
+        m.addAction("Name this map", self.edit_map_name)
+        m.addSeparator()
+        for key, title, options in LookPanel.ROWS:
+            sub = m.addMenu(title)
+            for value, label, _ in options:
+                a = sub.addAction(label, lambda k=key, v=value: self.restyle(k, v))
+                a.setCheckable(True)
+                a.setChecked(getattr(self.state, key) == value)
+        m.addSeparator()
+        m.addAction("Undo\tCtrl+Z", self.undo)
+        m.addAction("Redo\tCtrl+Shift+Z", self.redo)
+        if self.state.offsets:
+            m.addAction("Tidy up the map", self.tidy)
+        m.addAction("See the whole map\tF", self.fit)
+        m.popup(at)
+
+    def menu(self, node: Node, at: QPoint):
+        key, note = node.key, bool(node.meta.get("note"))
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        if note:
+            m.addAction("Write", lambda: self.edit_note(key))
+        else:
+            m.addAction("Read it at full size", lambda: self.opened.emit(node))
+        m.addAction("Give it a name", lambda: self.edit_name(key)).setVisible(not note)
+        m.addMenu(self.ink_menu(node, m))
+        if {"w", "h"} & set(self.state.looks.get(key, {})):
+            m.addAction("Usual size", lambda: self.usual_size(key))
+        m.addAction("Connect with another card", lambda: self.start_link(key))
+        for other in self.state.linked(key):
+            m.addAction(f"Remove the connection with “{self.title(other)}”", lambda o=other: self._unlink(key, o))
+        m.addSeparator()
         m.addAction("Copy", lambda: self.copy_requested.emit(node))
-        if path := self.cards[node.key].file():
+        if path := self.cards[key].file():
             m.addAction("Open the file", lambda: self.open_file(path))
             m.addAction("Show it in its folder", lambda: self.open_file(path.parent))
         if node.answer_id:
@@ -791,10 +895,11 @@ class MapView(QGraphicsView):
                                 ("markdown", "Markdown (.md)")):
                 save.addAction(label, lambda k=kind: self.save_requested.emit(node, k))
         if node.grown():
-            m.addAction("Unfold" if node.folded else "Fold what grew from it", lambda: self.fold(node.key))
-        if self.offsets:
-            m.addAction("Tidy up the map", self.tidy)
-        if not node.section:
+            m.addAction("Unfold" if node.folded else "Fold what grew from it", lambda: self.fold(key))
+        if note:
+            m.addSeparator()
+            m.addAction("Remove this note\tDel", lambda: self.drop_note(key))
+        elif not node.section:
             m.addSeparator()
             m.addAction("Delete this card\tDel", lambda: self.delete_requested.emit(node))
         m.popup(at)
@@ -805,16 +910,14 @@ class MapView(QGraphicsView):
         else:
             self.missing.emit(path.name)
 
-    def tidy(self):
-        self.offsets.clear()
-        self.arranged.emit()
-
     def _place_bar(self):
         self.bar.adjustSize()
         self.bar.move(self.viewport().width() - self.bar.width() - 16, self.viewport().height() - self.bar.height() - 10)
 
     # ---- events -------------------------------------------------------
     def wheelEvent(self, e):
+        if self.editor:
+            self.editor.finish()
         if e.modifiers() & Qt.ControlModifier:
             self.zoom_by(math.pow(1.0016, e.angleDelta().y()), e.position())
         else:
@@ -832,7 +935,16 @@ class MapView(QGraphicsView):
         return super().viewportEvent(e)
 
     def mousePressEvent(self, e):
+        if self.editor:
+            self.editor.finish()
         on_card = isinstance(self.itemAt(e.position().toPoint()), Card)
+        if e.button() == Qt.LeftButton and not on_card and self.joining:
+            self.cancel()
+            return
+        if e.button() == Qt.LeftButton and not on_card and e.modifiers() & Qt.ShiftModifier:
+            at = self.mapToScene(e.position().toPoint())
+            self._band = (at, at)                   # a frame around the cards to choose
+            return
         if e.button() == Qt.MiddleButton or (e.button() == Qt.LeftButton and not on_card):
             self._pan, self._panned = e.position().toPoint(), False
             self.setFocus()
@@ -841,6 +953,15 @@ class MapView(QGraphicsView):
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
+        if self.joining or self._band:
+            self._pointer = self.mapToScene(e.position().toPoint())
+            if self._band:
+                self._band = (self._band[0], self._pointer)
+                frame = QRectF(*self._band).normalized()
+                self.many = {n.key for n in self.order if frame.intersects(self.cards[n.key].mapRectToScene(QRectF(0, 0, self.cards[n.key].w, self.cards[n.key].h)))}
+            self.viewport().update()
+            if self._band:
+                return
         if self._pan is not None:
             d = e.position().toPoint() - self._pan
             if self._panned or d.manhattanLength() > 4:
@@ -851,6 +972,11 @@ class MapView(QGraphicsView):
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
+        if self._band:
+            self._band = None
+            self._say_many()
+            self.viewport().update()
+            return
         if self._pan is not None:
             self._pan = None
             self.viewport().unsetCursor()
@@ -859,13 +985,30 @@ class MapView(QGraphicsView):
             return
         super().mouseReleaseEvent(e)
 
+    def mouseDoubleClickEvent(self, e):
+        item = self.itemAt(e.position().toPoint())
+        if isinstance(item, Card):
+            super().mouseDoubleClickEvent(e)
+        elif isinstance(item, MapName):
+            self.edit_map_name()
+        elif e.button() == Qt.LeftButton and not self.live:
+            self.write_note(self.mapToScene(e.position().toPoint()) - QPointF(20, 20))
+
+    def contextMenuEvent(self, e):
+        if isinstance(self.itemAt(e.pos()), (Card, Link)):
+            super().contextMenuEvent(e)
+        else:
+            self.ground_menu(e.globalPos(), self.mapToScene(e.pos()))
+
     def keyPressEvent(self, e):
         node = self.nodes.get(self.selected)
         step = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}.get(e.key())
         if step:
             self._walk(*step)
         elif e.key() in (Qt.Key_Return, Qt.Key_Enter) and node:
-            self.opened.emit(node)
+            self.edit_note(node.key) if node.meta.get("note") else self.opened.emit(node)
+        elif e.key() == Qt.Key_Delete and node and node.meta.get("note"):
+            self.drop_note(node.key)
         elif e.key() == Qt.Key_Delete and node and not node.section:
             self.delete_requested.emit(node)
         elif e.key() == Qt.Key_F and not e.modifiers():
@@ -909,15 +1052,43 @@ class MapView(QGraphicsView):
         QTimer.singleShot(0, self.frame)
 
     def drawBackground(self, p: QPainter, rect: QRectF):
-        """Flat colour with a little printing grain that moves with the map but never scales."""
+        """Flat colour with printing grain that moves with the map but never scales, or with dots, or bare."""
         p.save()
         p.resetTransform()
         w, h = self.viewport().width(), self.viewport().height()
         p.fillRect(0, 0, w, h, QColor(theme.BG))
         o = self.mapFromScene(QPointF(0, 0))
-        p.setOpacity(0.55)
-        p.drawTiledPixmap(QRectF(0, 0, w, h), grain(theme.SURFACE3, 420, 21), QPointF(-o.x() % 256, -o.y() % 256))
+        if self.state.ground == "grain":
+            p.setOpacity(0.55)
+            p.drawTiledPixmap(QRectF(0, 0, w, h), grain(theme.SURFACE3, 420, 21), QPointF(-o.x() % 256, -o.y() % 256))
+        elif self.state.ground == "dots":
+            step = 30 * self.zoom
+            while step < 20:                        # further away: fewer dots, not a grey mist
+                step *= 2
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(QPen(QColor(theme.BORDER), 2.2, Qt.SolidLine, Qt.RoundCap))
+            p.drawPoints([QPointF(o.x() % step + i * step, o.y() % step + j * step)
+                          for i in range(int(w / step) + 1) for j in range(int(h / step) + 1)])
         p.restore()
+
+    def drawForeground(self, p: QPainter, rect: QRectF):
+        """Only while something is being done: guide lines, the frame, a connection on its way."""
+        if not (self.guides or self._band or self.joining):
+            return
+        p.setRenderHint(QPainter.Antialiasing)
+        thin = 1.2 / self.zoom
+        p.setPen(QPen(QColor(theme.LINK), thin))
+        for a, b in self.guides:
+            p.drawLine(a, b)
+        if self._band:
+            fill = QColor(theme.LINK)
+            fill.setAlpha(28)
+            p.setBrush(fill)
+            p.drawRoundedRect(QRectF(*self._band).normalized(), 6 / self.zoom, 6 / self.zoom)
+        if self.joining in self.cards:
+            c = self.cards[self.joining]
+            p.setPen(QPen(QColor(theme.LINK), 2 * thin, Qt.DashLine, Qt.RoundCap))
+            p.drawLine(c.pos() + QPointF(c.w / 2, c.h / 2), self._pointer)
 
     def picture(self) -> QPixmap:
         """Everything on the map as one image."""
@@ -925,12 +1096,12 @@ class MapView(QGraphicsView):
         scale = min(1.5, 12000 / max(r.width(), r.height()))
         img = QPixmap(round(r.width() * scale), round(r.height() * scale))
         img.fill(QColor(theme.BG))
-        picked, self.selected = self.selected, ""
+        picked, many, self.selected, self.many = self.selected, self.many, "", set()
         p = QPainter(img)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
         self.board.render(p, QRectF(img.rect()), r)
         p.end()
-        self.selected = picked
+        self.selected, self.many = picked, many
         return img
 
     def refresh_theme(self):
@@ -939,3 +1110,14 @@ class MapView(QGraphicsView):
             c.set_node(c.node)
         self.viewport().update()
 
+
+def _bend(p1: QPointF, p2: QPointF, across: bool) -> QPainterPath:
+    """A soft line that leaves and arrives straight: sideways (`across`) or up and down."""
+    path = QPainterPath(p1)
+    if across:
+        far = p2.x() - p1.x()
+        pull = QPointF(math.copysign(max(26.0, min(120.0, abs(far) * 0.5)), far), 0)
+    else:
+        pull = QPointF(0, min(60.0, abs(p2.y() - p1.y()) * 0.5 + 6))
+    path.cubicTo(p1 + pull, p2 - pull, p2)
+    return path
