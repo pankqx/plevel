@@ -36,7 +36,7 @@ What is different inside a snap, because it is locked in:
 
 ## Microsoft Store
 
-You need: a Microsoft account and an ID card or passport for the check. Free for a single person since September 2025 ([announcement](https://blogs.windows.com/windowsdeveloper/2025/09/10/free-developer-registration-for-individual-developers-on-microsoft-store/)). No certificate: the Store signs an `.msix` itself ([requirements](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)).
+You need: a Microsoft account and a government ID and a selfie for the identity check. Free for a single person since September 2025 ([announcement](https://blogs.windows.com/windowsdeveloper/2025/09/10/free-developer-registration-for-individual-developers-on-microsoft-store/)). No certificate: the Store signs an `.msix` itself ([requirements](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)).
 
 1. **Account.** [How to open one](https://learn.microsoft.com/windows/apps/publish/partner-center/opening-a-developer-account): *Get started for free*, *Individual developer*. You can't change it to a company later.
 2. **Name.** In Partner Center: *Apps and games*, *New product*, *MSIX or PWA app*, reserve **Plevel**.

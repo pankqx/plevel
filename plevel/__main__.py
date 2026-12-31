@@ -46,8 +46,12 @@ def main() -> int:
         win.activateWindow()
     one.show_requested.connect(to_front)
     win.show()
-    if "--quit-after" in sys.argv:      # used by the build checks: start, draw, leave
-        QTimer.singleShot(int(sys.argv[sys.argv.index("--quit-after") + 1]) * 1000, win.close)
+    if "--quit-after" in sys.argv:      # used by the build checks: start, draw, take a picture if asked, leave
+        def leave():
+            if "--picture" in sys.argv:
+                win.grab().save(sys.argv[sys.argv.index("--picture") + 1])
+            win.close()
+        QTimer.singleShot(int(sys.argv[sys.argv.index("--quit-after") + 1]) * 1000, leave)
     code = app.exec()
     one.release()
     return code

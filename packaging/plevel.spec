@@ -25,7 +25,7 @@ a = Analysis(
     hiddenimports=[*collect_submodules("ddgs"), *collect_submodules("plevel"),
                    "markdown.extensions.fenced_code", "markdown.extensions.tables", "markdown.extensions.sane_lists", "markdown.extensions.nl2br",
                    *collect_submodules("pygments.lexers"), *collect_submodules("pygments.styles")],
-    excludes=["tkinter", "numpy", "PIL.ImageTk", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtQml",
+    excludes=["tkinter", "setuptools", "pkg_resources", "numpy", "PIL.ImageTk", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtQml",
               "PySide6.QtQuick", "PySide6.Qt3DCore", "PySide6.QtMultimedia", "PySide6.QtCharts", "PySide6.QtDataVisualization"],
     noarchive=False,
 )
@@ -33,7 +33,9 @@ a = Analysis(
 # Qt parts that come along without being used: they would double the size
 UNUSED = ("Qt6Qml", "Qt6Quick", "Qt6VirtualKeyboard", "Qt6WebEngine", "opengl32sw", "Qt6Multimedia", "Qt6ShaderTools", "/qml/", "/translations/")
 a.binaries = [b for b in a.binaries if not any(u in b[0].replace("\\", "/").replace("libQt6", "Qt6") for u in UNUSED)]
-a.datas = [d for d in a.datas if not any(u in d[0].replace("\\", "/") for u in ("PySide6/translations/", "PySide6/Qt/translations/", "/qml/"))]
+# "default-docx-template" is an unpacked copy nobody reads, and a Store package may not hold a file called [Content_Types].xml
+a.datas = [d for d in a.datas if not any(u in d[0].replace("\\", "/") for u in (
+    "PySide6/translations/", "PySide6/Qt/translations/", "/qml/", "default-docx-template"))]
 
 pyz = PYZ(a.pure)
 exe = EXE(

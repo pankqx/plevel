@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -71,6 +72,14 @@ def main() -> int:
     if code:
         return code
 
+    # once more with a real window: the self-test runs without one
+    picture = dist / "window.png"
+    env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}
+    subprocess.run([str(app / "Plevel.exe"), "--quit-after", "6", "--picture", str(picture)], env=env, timeout=120, check=True)
+    if not picture.exists():
+        print("The window did not open.")
+        return 1
+
     shutil.make_archive(str(dist / f"Plevel-{__version__}-windows"), "zip", dist, "Plevel")
     makeappx, makepri = sdk_tool("makeappx.exe"), sdk_tool("makepri.exe")
     if not makeappx or not makepri:
@@ -84,9 +93,15 @@ def main() -> int:
     # the index that lets Windows choose between the sizes of each picture
     config = build / "priconfig.xml"
     subprocess.run([makepri, "createconfig", "/cf", str(config), "/dq", "en-US", "/o"], check=True)
+    # one index for all sizes: by default it is split into one package per size, which only a .msixbundle can use
+    text = config.read_text(encoding="utf-8-sig")
+    config.write_text(re.sub(r"<packaging>.*?</packaging>", "", text, flags=re.S), encoding="utf-8")
     subprocess.run([makepri, "new", "/pr", str(stage), "/cf", str(config), "/of", str(stage / "resources.pri"), "/o"], check=True)
     package = dist / f"Plevel-{__version__}.msix"
-    subprocess.run([makeappx, "pack", "/d", str(stage), "/p", str(package), "/o"], check=True)
+    packed = subprocess.run([makeappx, "pack", "/d", str(stage), "/p", str(package), "/o"], capture_output=True, text=True, errors="replace")
+    if packed.returncode:
+        print("\n".join(ln for ln in packed.stdout.splitlines() if "error" in ln.lower()))
+        return packed.returncode
     print(f"Ready: {package}")
     return 0
 

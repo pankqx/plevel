@@ -20,8 +20,8 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -35,8 +35,8 @@ jobs:
     needs: test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -49,12 +49,16 @@ jobs:
             dist/*.zip
             dist/*.msix
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-window
+          path: dist/window.png
 
   snap:
     needs: test
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: snapcore/action-build@v1
         id: snap
       - name: Install it and check that everything is inside
@@ -64,6 +68,16 @@ jobs:
           QT_QPA_PLATFORM=offscreen timeout 300 snap run plevel --self-test "$HOME/snap/plevel/common/result.txt" || true
           cat ~/snap/plevel/common/result.txt
           grep -q "ALL OK" ~/snap/plevel/common/result.txt
+      - name: Open its window
+        run: |
+          sudo apt-get install -yq xvfb > /dev/null
+          Xvfb :9 -screen 0 1400x900x24 -ac & sleep 2
+          DISPLAY=:9 timeout 120 snap run plevel --quit-after 6 --picture "$HOME/snap/plevel/common/window.png" || true
+          test -s ~/snap/plevel/common/window.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snap-window
+          path: ~/snap/plevel/common/window.png
       - uses: actions/upload-artifact@v4
         with:
           name: plevel-snap
