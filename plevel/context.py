@@ -90,6 +90,51 @@ class Chunk:
     tokens: int
 
 
+def rank(chunks: list[Chunk], query: str, budget_tokens: int, named: set[str] = frozenset(),
+         prose: bool = False) -> list[Chunk]:
+    """The chunks that share the most telling words with `query`, best first until the budget
+    is used up, then put back in reading order. Words found in few chunks count for more.
+    `prose` also matches singular and plural ("risks" finds "risk") and years and amounts."""
+    if not chunks or budget_tokens <= 0:
+        return []
+    terms = query_terms(query)
+    if prose:
+        terms = list(dict.fromkeys(t[:-1] if len(t) > 4 and t.endswith("s") and not t.endswith("ss") else t
+                                   for t in terms + re.findall(r"\d{2,}", query)))
+    hits: list[tuple[Chunk, dict[str, int]]] = []
+    df: dict[str, int] = {t: 0 for t in terms}
+    for c in chunks:
+        counts = {}
+        for t in terms:
+            n = c.lower.count(t)
+            if n:
+                counts[t] = n
+                df[t] += 1
+        hits.append((c, counts))
+    idf = {t: math.log(1 + len(chunks) / (1 + df[t])) for t in terms}
+
+    scored: list[tuple[float, int]] = []
+    for i, (c, counts) in enumerate(hits):
+        score = sum((1 + math.log(n)) * idf[t] for t, n in counts.items())
+        plower = c.path.lower()
+        score += sum(2.0 * idf[t] for t in terms if t in plower)
+        if c.path in named:
+            score += 50
+        if score > 0:
+            scored.append((score, i))
+    scored.sort(key=lambda s: -s[0])
+
+    chosen, used = [], 0
+    for _, i in scored:
+        cost = chunks[i].tokens + 25
+        if used + cost > budget_tokens:
+            continue
+        chosen.append(i)
+        used += cost
+    chosen.sort(key=lambda i: (chunks[i].path, chunks[i].start, i))
+    return [chunks[i] for i in chosen]
+
+
 class Project:
     def __init__(self, root: str | os.PathLike):
         self.root = Path(root).resolve()
@@ -215,48 +260,14 @@ class Project:
     # ----------------------------------------------------------- retrieval
     def retrieve(self, query: str, budget_tokens: int) -> tuple[list[Chunk], list[Chunk]]:
         """Return (relevant_chunks, key_file_chunks) that fit in budget_tokens."""
-        terms = query_terms(query)
         qlower = query.lower()
         all_chunks = [c for _, _, chunks in self._files.values() for c in chunks]
-        if not all_chunks or budget_tokens <= 0:
-            return [], []
-
-        # document frequency over chunks
-        hits: list[tuple[Chunk, dict[str, int]]] = []
-        df: dict[str, int] = {t: 0 for t in terms}
-        for c in all_chunks:
-            counts = {}
-            for t in terms:
-                n = c.lower.count(t)
-                if n:
-                    counts[t] = n
-                    df[t] += 1
-            hits.append((c, counts))
-        n_chunks = len(all_chunks)
-        idf = {t: math.log(1 + n_chunks / (1 + df[t])) for t in terms}
-
         # files named in the question get a big boost
         named = {rel for rel in self._files if Path(rel).name.lower() in qlower or rel.lower() in qlower}
-
-        scored: list[tuple[float, Chunk]] = []
-        for c, counts in hits:
-            score = sum((1 + math.log(n)) * idf[t] for t, n in counts.items())
-            plower = c.path.lower()
-            score += sum(2.0 * idf[t] for t in terms if t in plower)
-            if c.path in named:
-                score += 50
-            if score > 0:
-                scored.append((score, c))
-        scored.sort(key=lambda s: -s[0])
-
-        chosen, used = [], 0
-        for _, c in scored:
-            cost = c.tokens + 25
-            if used + cost > budget_tokens:
-                continue
-            chosen.append(c)
-            used += cost
-        chosen.sort(key=lambda c: (c.path, c.start))
+        chosen = rank(all_chunks, query, budget_tokens, named)
+        if not all_chunks or budget_tokens <= 0:
+            return [], []
+        used = sum(c.tokens + 25 for c in chosen)
 
         # orientation files if there is room left
         key_chunks: list[Chunk] = []

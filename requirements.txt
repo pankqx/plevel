@@ -3,3 +3,9 @@ ollama>=0.3
 markdown>=3.5
 Pygments>=2.17
 psutil>=5.9
+# reads and writes Word files
+python-docx>=1.1
+# reads and writes PowerPoint files
+python-pptx>=1.0
+# web search without an account or key; used only while the Web switch is on
+ddgs>=9.0
