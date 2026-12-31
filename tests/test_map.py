@@ -297,6 +297,27 @@ def check_views(app, win):
     win.set_view("map")
 
 
+def check_impatience(app, win):
+    """Pressing Enter again and again must neither send twice nor end the program."""
+    win.new_chat()
+    for i in range(12):
+        n = len(win.rows)
+        win.input.setPlainText(f"quick {i}")
+        win.send_or_stop()
+        sent_once = len(win.rows)
+        assert sent_once == n + 1 and win._busy()
+        app.processEvents()
+        while win.streaming_text is not None and win.prepare_worker.isRunning():
+            time.sleep(0.0005)
+        assert win._busy(), 'between "ready" and "sent" it is still working'
+        win.regenerate()
+        assert len(win.rows) == sent_once
+        if i % 2:
+            win.send_or_stop()                          # Stop in the middle of it
+        assert wait(app, lambda: not win._busy())
+    assert wait(app, lambda: win.send_btn.isEnabled())
+
+
 def check_failure(app, win):
     win.new_chat()
     Fake.fail = {"qwen2.5-coder:1.5b", "qwen2.5-coder:7b"}
@@ -333,6 +354,8 @@ def main():
     print("ok views")
     check_failure(app, win)
     print("ok failure")
+    check_impatience(app, win)
+    print("ok impatience")
     win.close()
     server.shutdown()
     print("ALL OK")

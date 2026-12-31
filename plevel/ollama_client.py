@@ -21,10 +21,11 @@ import urllib.request
 from dataclasses import dataclass, field
 
 import ollama
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Signal
 
 from .progress import Progress
 from .system import WINDOWS
+from .task import Thread
 
 DEFAULT_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 if not DEFAULT_HOST.startswith("http"):
@@ -388,7 +389,7 @@ def delete_model(host: str, name: str) -> None:
 
 
 # --------------------------------------------------------------- workers
-class ModelListWorker(QThread):
+class ModelListWorker(Thread):
     done = Signal(list)             # names, for the dropdown
     details = Signal(dict)          # name -> ModelInfo; always sent just before `done`
     failed = Signal(str)
@@ -417,7 +418,7 @@ class ModelListWorker(QThread):
         self.done.emit(list(found))
 
 
-class ChatWorker(QThread):
+class ChatWorker(Thread):
     """Streams one assistant reply. Call stop() to cancel."""
 
     token = Signal(str)
@@ -451,7 +452,7 @@ class ChatWorker(QThread):
         self.finished_ok.emit("".join(parts))
 
 
-class JobWorker(QThread):
+class JobWorker(Thread):
     """Runs a `jobs.Runner`. It has the same signals as ChatWorker, plus the steps."""
 
     token = Signal(str)
@@ -493,7 +494,7 @@ class JobWorker(QThread):
         self.finished_ok.emit(text)
 
 
-class TitleWorker(QThread):
+class TitleWorker(Thread):
     """Asks the model for a short chat title (best effort)."""
 
     title = Signal(str)

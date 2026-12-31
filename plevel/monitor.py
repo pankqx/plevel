@@ -12,10 +12,11 @@ import time
 from collections import deque
 
 import psutil
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Signal
 
 from .ollama_client import DEFAULT_HOST, make_client
 from .system import home, run
+from .task import Thread
 
 GPU_QUERY = "name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw"
 
@@ -209,7 +210,7 @@ def sample(host: str, use_gpu: bool = True) -> dict:
     }
 
 
-class SystemMonitor(QThread):
+class SystemMonitor(Thread):
     stats = Signal(dict)
 
     def __init__(self, host: str = DEFAULT_HOST, interval: float = 2.0):

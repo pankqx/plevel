@@ -6,7 +6,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
@@ -36,7 +36,7 @@ from .perf_page import PerformancePage, SidebarMonitor
 from .progress import Pace, Progress
 from .studio import ModelsPage, TeamDialog, default_team
 from .system import START_OLLAMA, documents_dir, home, settings
-from .task import Task
+from .task import Task, Thread, wait_for_all
 from .tree import Node, section_text, split_sections
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -98,7 +98,7 @@ QUICK = {"summary": "Summarise this document.",
 
 
 # ------------------------------------------------------------ workers
-class PrepareWorker(QThread):
+class PrepareWorker(Thread):
     """Rescans the project and builds the final message list off the UI thread."""
 
     ready = Signal(list, dict)
@@ -121,7 +121,7 @@ class PrepareWorker(QThread):
             self.failed.emit(str(exc))
 
 
-class ReadWorker(QThread):
+class ReadWorker(Thread):
     """Reads attached documents one after another."""
 
     read = Signal(object)               # Document
@@ -147,7 +147,7 @@ class ReadWorker(QThread):
             self.read.emit(doc)
 
 
-class IndexWorker(QThread):
+class IndexWorker(Thread):
     done = Signal(int)
     failed = Signal(str)
 
@@ -257,7 +257,6 @@ class MainWindow(QMainWindow):
         self.attachments: list[Path] = []       # small text files, pasted into the next message
         self.docs: list[Document] = []          # documents that stay with this chat
         self.read_worker: ReadWorker | None = None
-        self._old_readers: list[ReadWorker] = []
         self.reading = ""                       # "Reading report.pdf, page 3 of 40"
         self.waiting_to_send = False
         self.live_steps: list[dict] = []        # steps of the answer being made now
@@ -1166,10 +1165,7 @@ class MainWindow(QMainWindow):
             self.read_worker.stopped = True
         if self.studio.task:
             self.studio.task.stop()
-        for w in (*self._old_readers, self.prepare_worker, self.index_worker, self.read_worker, self.studio.task, self.save_task,
-                  self.title_worker, self.model_worker):
-            if w and w.isRunning():
-                w.wait(3000)
+        wait_for_all()
         self.db.close()
         super().closeEvent(event)
 
@@ -1557,8 +1553,6 @@ class MainWindow(QMainWindow):
     def _stop_reading(self):
         if self.read_worker:
             self.read_worker.stopped = True
-            # Qt needs a thread object to stay alive until the thread has finished
-            self._old_readers = [w for w in self._old_readers + [self.read_worker] if w.isRunning()]
             self.read_worker = None
         self.reading, self.waiting_to_send = "", False
 
@@ -1637,24 +1631,23 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ sending
     def _busy(self) -> bool:
-        if (self.worker and self.worker.isRunning()) or \
+        # streaming_text covers the moment between "the request is ready" and "it is sent"
+        if self.streaming_text is not None or (self.worker and self.worker.isRunning()) or \
                 (self.prepare_worker and self.prepare_worker.isRunning()):
             self.status_label.setText("Wait for the reply to finish, or press Stop (Esc).")
             return True
         return False
 
     def send_or_stop(self):
-        if self.prepare_worker and self.prepare_worker.isRunning():
-            self._cancel_prepare = True
-            self.send_btn.setEnabled(False)
-            self.status_label.setText("Stopping")
+        if not self._busy():
+            self.send()
             return
         if self.worker and self.worker.isRunning():
             self.worker.stop()
-            self.send_btn.setEnabled(False)
-            self.status_label.setText("Stopping")
-            return
-        self.send()
+        else:
+            self._cancel_prepare = True         # still being put together: don't send it
+        self.send_btn.setEnabled(False)
+        self.status_label.setText("Stopping")
 
     def send(self):
         text = self.input.toPlainText().strip()
