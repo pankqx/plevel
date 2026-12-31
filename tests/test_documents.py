@@ -4,12 +4,10 @@ PDF, Word, PowerPoint and scans in; Word, PowerPoint and PDF out. No model neede
 """
 
 import os
-import sys
 import tempfile
 from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import sandbox  # noqa: E402,F401  (first: it points everything at throwaway folders)
 
 import docx  # noqa: E402
 import pptx  # noqa: E402

@@ -2,14 +2,10 @@
 
 import os
 import stat
-import sys
 import tempfile
 from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
+import sandbox  # noqa: E402,F401  (first: it points everything at throwaway folders)
 import fake_ollama  # noqa: E402
 
 from plevel import monitor  # noqa: E402
@@ -36,6 +32,8 @@ def test_parse():
 
 
 def test_sample_gpu_with_fake_binary():
+    if os.name == "nt":                     # Windows starts only real .exe files this way
+        return
     old = os.environ["PATH"]
     try:
         os.environ["PATH"] = f"{fake_smi(SMI_OK)}:{old}"

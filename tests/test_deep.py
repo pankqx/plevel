@@ -5,16 +5,9 @@ up in the model list and streams replies.
 """
 
 import os
-import sys
-import tempfile
 import time
-from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
+import sandbox  # noqa: E402,F401  (first: it points everything at throwaway folders)
 import fake_ollama  # noqa: E402
 
 server, port = fake_ollama.start(delay=0.001)

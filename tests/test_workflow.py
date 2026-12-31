@@ -4,18 +4,11 @@ Rename and delete chats, attach documents, make files, let models work together,
 """
 
 import os
-import sys
 import tempfile
 import time
 from pathlib import Path
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
-os.environ["HOME"] = tempfile.mkdtemp()            # files that get made go to a throwaway Documents folder
-os.environ["PLEVEL_DEEP_HOST"] = "off"
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
+import sandbox  # noqa: E402,F401  (first: it points everything at throwaway folders)
 import fake_ollama  # noqa: E402
 
 server, port = fake_ollama.start(delay=0.001)
